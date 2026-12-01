@@ -70,6 +70,7 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity,fpy,checkFpy,start
         }
         // Each response has its own captured request, independent of extraParams.
         const opParams={...p};
+        if(itemId==='grdListDetail'&&fault==='proxyOnly')delete opParams.dateFrom;
         if(itemId==='grdListDetail'&&fault==='foreignPeriod')opParams.endTimeZone='08';
         if(itemId==='grdListDetail'&&fault==='foreignModel')opParams.prodModel='ANOTHER';
         if(itemId==='grdListDetail'&&fault==='wrongRequestPage')opParams.page=page+1;
@@ -82,7 +83,8 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity,fpy,checkFpy,start
           batch[0]={...batch[0],repairComment:'mutation'};
         if((fault==='incomplete'||fault==='truncatedNative25')&&itemId==='grdListDetail'&&page===2)batch.pop();
         this.rows=batch.map(data=>({data}));
-        options.callback(this.rows,{page,request:{params:opParams},resultSet:{total:this.total}},true);
+        const transient=fault==='transientOnce'&&itemId==='grdListDetail'&&this.reads[page]===1&&p.lineId;
+        options.callback(this.rows,{page,request:{params:opParams},resultSet:{total:this.total}},!transient);
       }
     };
     const instance={itemId,store,getStore:()=>store};
@@ -148,13 +150,16 @@ def run():
               for name in ("native25","native25Revised","truncatedNative25","staleDetail")),
             ("native9",{"LAB-MODEL":9},7,["LAB-MODEL"],4),
             ("noL1Rate",{"LAB-MODEL":100},88,["LAB-MODEL"],None),
+            ("restoreUnscoped",second,241,["CPH2817BR"],224),
+            ("transientOnce",primary(15),11,[],None),
+            ("proxyOnly",primary(15),11,[],None),
             *((name, primary(60 if name in ("repeatPage","unstablePage","incomplete") else 15),11,[],None)
               for name in ("repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
                            "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage"))
         ]
         invalid_cases={"repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
                        "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage",
-                       "truncatedNative25","staleDetail"}
+                       "truncatedNative25","staleDetail","proxyOnly"}
         revisions={}
         for name,counts,group,summary,units in cases:
             if args.case and args.case != name:
@@ -195,13 +200,17 @@ def run():
                 print(name,"rejected before publication",flush=True)
                 continue
             assert not invalid,name
+            if name=="restoreUnscoped":
+                assert page.evaluate("requests.every(r=>r.lineId&&r.dateFrom&&r.dateTo)"),"unscoped restoration query"
+            if name=="transientOnce":
+                assert result["line_attempts"][line]==2
             sid=result["snapshot_id"]; total=sum(counts.values())
             validation=result["live"]["validations"][0]
             assert (validation["detail_occurrences"],validation["grouped_total"])==(total,group),validation
             assert validation["summary_defective_units"]==(units*len(summary) if units is not None else None)
             captured=result["live"]["captures"][0]
             native_calls=page.evaluate("requests.filter(r=>r.itemId==='grdListDetail'&&r.lineId)")
-            assert len(native_calls)==2*((total+19)//20)
+            assert len(native_calls)==2*((total+19)//20)+(name=="transientOnce")
             assert all(r["prodModel"]=="" for r in native_calls)
             integral=captured["detail"]["records"]
             individual=page.evaluate("scope=>byModel(scope)",captured["filters"]["detail"])
