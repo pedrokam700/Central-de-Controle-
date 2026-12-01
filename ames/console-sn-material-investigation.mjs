@@ -1,5 +1,6 @@
 import {escapeHtml as esc} from './evidence-view.mjs';
 import {formatFactoryDateTime as factoryTime} from './data/time-display.mjs';
+import {provenRepairUserName} from './console-sn-repair-evidence.mjs';
 
 const txt=value=>String(value??'').trim();
 const t=(locale,pt,en)=>String(locale||'').startsWith('en')?en:pt;
@@ -100,12 +101,15 @@ export function renderComponentHistory(result, locale='pt-BR', page=0){
       complete:cycle.failures.length?'2114':label('2114 confirmou ausência de falhas no retorno','2114 confirmed an empty history'),
     }[cycle.history_coverage];
     const rows=cycle.failures.flatMap(f=>(f.repairs.length?f.repairs:[{}]).map(repair=>{
+      const name=provenRepairUserName(repair);
+      const user=esc(fmt(name||repair.repair_user))+
+        (name&&repair.repair_user?'<small>'+esc(repair.repair_user)+'</small>':'');
       const note=Object.keys(repair).length
         ?'<small>'+(repair.repair_time?esc(dt(repair.repair_time))+' · ':'')+
           label('Candidato por identidade exata','Exact-identity candidate')+'</small>':'';
       return '<tr><td>'+esc(dt(f.defect_time))+(f.hist_seq!=null?'<small>Hist Seq '+esc(f.hist_seq)+'</small>':'')+
         '</td><td>'+esc([f.defect_code,f.defect_desc].filter(Boolean).join(' · ')||'—')+
-        '</td><td>'+esc(fmt(f.station))+'</td><td>'+esc(fmt(repair.repair_user_name||repair.repair_user))+
+        '</td><td>'+esc(fmt(f.station))+'</td><td>'+user+
         '</td><td>'+esc(fmt(repair.repair_comment))+note+'</td><td>'+esc(relation[f.temporal_relation])+
         (f.recurrence?'<br><span class="status ok" data-component-recurrence>'+label('Recorrência','Recurrence')+'</span>':'')+
         '</td></tr>';

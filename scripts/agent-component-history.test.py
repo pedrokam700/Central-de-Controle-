@@ -55,7 +55,8 @@ class Timeline(unittest.TestCase):
         data = state(rows, histories)
         data["repairs"][PCB] = {"status": "local", "rows": [
             {"pcba_sn":PCB,"defect_code":"CAM","defect_time":time(2,"12"),
-             "repair_time":time(2,"14"),"repair_user":"tech-one","repair_comment":"first"},
+             "repair_time":time(2,"14"),"repair_user":"tech-one","repair_comment":"first",
+             "raw":{"Repair User Name":"Pessoa LAB"}},
             {"pcba_sn":PCB,"defect_code":"CAM","defect_time":time(6,"12"),
              "repair_time":time(6,"14"),"repair_user":"tech-two","repair_comment":"second"},
             {"pcba_sn":"UNRELATED","defect_code":"CAM","defect_time":time(2,"12"),
@@ -76,6 +77,7 @@ class Timeline(unittest.TestCase):
         for cycle, comment in ((a,"first"),(returned,"second")):
             during = [f for f in cycle["failures"] if f.get("recurrence")]
             self.assertEqual(during[0]["repairs"][0]["repair_comment"], comment)
+        self.assertEqual(a["failures"][1]["repairs"][0]["raw"]["Repair User Name"],"Pessoa LAB")
 
     def test_unknown_open_end_or_invalid_clock_stays_unproven(self):
         for row in (binding(PCB,time(1),status="N"), binding(PCB,"2026-11-01"),

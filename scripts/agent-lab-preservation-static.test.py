@@ -132,7 +132,7 @@ class LabSourcePreservation(unittest.TestCase):
 
         self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent_entry.py').read_bytes()).hexdigest(), '2f4236e016701c3fd0e219b7ad116392bad6afafd17f7fbdf1a957148c722ba1')
 
-        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/engine_bridge.py').read_bytes()).hexdigest(), '73b9ea5767b37cb000c86cf42d298a76e0f7350c4de6c59e29b817bb099d2ed6')
+        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/engine_bridge.py').read_bytes()).hexdigest(), '3e44b7dddb81ee65490c1c514d3ef5c5c651a85e1664e2f039c120b86f96ffbd')
 
     def test_lab_entry_cannot_import_operational_chain(self):
         source=(ROOT/'ames/agent/lab_entry.py').read_text()

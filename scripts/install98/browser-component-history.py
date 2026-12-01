@@ -53,7 +53,7 @@ def run(page):
         bind_time_utc:'2026-11-01T08:00:00Z',history_coverage:i===25?'pending':'complete',
         failures:i===0?[{defect_time:'2026-11-01T10:00:00Z',defect_code:'CAM',
           defect_desc:'<img src=x>',hist_seq:0,station:'A5360',temporal_relation:'during',recurrence:'CAM',
-          repairs:[{repair_user:'TECH-1',repair_comment:'First <script> comment'},
+          repairs:[{pcba_sn:'PCB-1',repair_user:'TECH-1',raw:{'Repair User Name':'Técnica LAB'},repair_comment:'First <script> comment'},
                    {repair_user:'TECH-2',repair_comment:'Second comment'}]}]:[]
       }));
       const result={lookup_mode:'component',sn:'LAB-SN',component_progress:progress,resumable:true,
@@ -68,7 +68,8 @@ def run(page):
     assert "Hist Seq 0" in history.inner_text()
     assert history.locator('img,script').count()==0
     assert history.locator('[data-component-recurrence]').count()==2
-    assert ["TECH-1","TECH-2"]==history.locator('tbody tr td:nth-child(4)').all_inner_texts()
+    tech=history.locator('tbody tr td:nth-child(4)').all_inner_texts()
+    assert "Técnica LAB" in tech[0] and "TECH-1" in tech[0] and tech[1]=="TECH-2",tech
     history.locator('[data-component-page="1"]').click()
     history.locator('[data-component-page="1"]').click()
     assert "PCB-26" in history.inner_text()

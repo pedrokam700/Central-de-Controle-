@@ -689,7 +689,7 @@ def build_component_history(state):
                     match = classify_3012_for_occurrence(exact, row)
                     if match["association"] == "exact_identity_candidate":
                         entry["repairs"].append({k: row.get(k) for k in (
-                            "repair_user", "repair_user_name", "repair_comment", "repair_time")})
+                            "pcba_sn", "repair_user", "repair_user_name", "repair_comment", "repair_time", "raw")})
             rows_by_cycle[id(cycle)].append(entry)
             if relation == "during":
                 confirmed.add((board, event["occurrence_index"]))
