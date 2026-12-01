@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relatórios do A-MES · Central de trabalho</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;color:#132f3b;background:#f4f7f8}body{max-width:72rem;margin:auto;padding:clamp(1rem,4vw,3rem)}h1,h2{line-height:1.15}section{background:white;border:1px solid #ccd9da;border-radius:12px;padding:1.3rem;margin:1rem 0}a{color:#005a59}a.action{display:inline-block;background:#075b5b;color:white;border-radius:6px;padding:.5rem 1rem;text-decoration:none}a:focus-visible,input:focus-visible{outline:3px solid #ab5523;outline-offset:3px}table{border-collapse:collapse;font-size:.9rem}th,td{text-align:left;padding:.45rem .7rem;border-bottom:1px solid #ccd9da;white-space:pre-wrap}th{background:#e6f1f1}.scroll{overflow:auto;max-height:65vh}input{max-width:100%}
+</style>
+<main><h1>Relatórios do A-MES</h1>
+<section><h2>Salvar um relatório em JSON</h2>
+<p>Na primeira vez, arraste <a id="favorito" draggable="true">Salvar relatório do MES</a> para a barra de favoritos. No Chrome ou Edge, use Ctrl + Shift + B para mostrar a barra.</p>
+<p>Abra o relatório que você quer no MES e clique no favorito. Ele salva no computador os dados das grades abertas na página atual.</p>
+<a class="action" href="http://172.29.185.215/asymes/home" target="_blank" rel="noopener noreferrer">Abrir A-MES</a></section>
+<section><h2>Consultar um JSON</h2><label>Arquivo do relatório <input id="arquivo" type="file" accept=".json,application/json"></label><p role="status" id="status"></p><div id="resultado"></div></section>
+</main><script>
+function salvarRelatorio() {
+  if (location.origin !== 'http://172.29.185.215' || !/^\/asymes(?:\/|$)/.test(location.pathname)) {
+    alert('Abra o relatório no A-MES e clique no favorito dentro daquela aba.');
+    return;
+  }
+  const relatorios = [];
+  const texto = value => ['number','string','boolean'].includes(typeof value) ? String(value) :
+    value instanceof Date ? value.toISOString() : '';
+  const grades = window.Ext?.ComponentQuery?.query('gridpanel') || [];
+  for (const grade of grades) {
+    if (!grade.isVisible(true)) continue;
+    const colunas = (grade.getVisibleColumnManager?.()?.getColumns() || grade.getColumnManager?.()?.getColumns() || grade.columns || [])
+      .filter(c => c.dataIndex && !c.hidden && c.isVisible?.(true) !== false);
+    const registros = grade.getStore?.()?.getRange?.() || [];
+    if (!colunas.length || !registros.length) continue;
+    relatorios.push({
+      titulo: String(grade.title || 'Grade do MES'),
+      colunas: colunas.map(c => String(c.textEl?.dom?.textContent || c.text || c.dataIndex).trim()),
+      linhas: registros.map(r => colunas.map(c => texto(r.get(c.dataIndex))))
+    });
+  }
+  if (!relatorios.length) {
+    for (const tabela of document.querySelectorAll('table')) {
+      if (!tabela.getClientRects().length || tabela.querySelector('table')) continue;
+      const cabecalho = tabela.tHead?.rows[tabela.tHead.rows.length - 1] || tabela.rows[0];
+      if (!cabecalho?.querySelector('th')) continue;
+      const visiveis = linha => Array.from(linha.cells).filter(c => c.getClientRects().length);
+      const colunas = visiveis(cabecalho).map(c => c.innerText.trim());
+      const linhas = Array.from(tabela.tBodies).flatMap(b => Array.from(b.rows))
+        .filter(r => r !== cabecalho && r.getClientRects().length)
+        .map(r => visiveis(r).map(c => c.innerText.trim()));
+      if (colunas.length && linhas.length && linhas.every(r => r.length === colunas.length))
+        relatorios.push({titulo:tabela.caption?.innerText || 'Tabela do MES',colunas,linhas});
+    }
+  }
+  if (!relatorios.length) {
+    alert('Nenhuma grade com dados foi identificada. Abra a consulta no MES, carregue os resultados e clique novamente.');
+    return;
+  }
+  const coletado = new Date().toISOString();
+  const arquivo = new Blob([JSON.stringify({formato:'central-mes-grade-v1',coletado,relatorios})],{type:'application/json'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(arquivo);
+  link.download = 'relatorio-mes-' + coletado.replace(/[:.]/g,'-') + '.json';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href),60000);
+}
+const favorito = document.querySelector('#favorito');
+favorito.href = 'javascript:' + encodeURIComponent('(' + salvarRelatorio.toString() + ')()');
+const resultado = document.querySelector('#resultado');
+const statusEl = document.querySelector('#status');
+const campo = document.querySelector('#arquivo');
+let leitura = 0;
+function elemento(tipo, valor) {
+  const node = document.createElement(tipo);
+  node.textContent = valor;
+  return node;
+}
+campo.onchange = async () => {
+  const id = ++leitura;
+  const file = campo.files[0];
+  resultado.replaceChildren();
+  statusEl.textContent = '';
+  if (!file) return;
+  try {
+    const dados = JSON.parse(await file.text());
+    if (id !== leitura) return;
+    if (dados?.formato !== 'central-mes-grade-v1' || !Array.isArray(dados.relatorios) || !dados.relatorios.length) throw Error();
+    const fragmento = document.createDocumentFragment();
+    for (const grade of dados.relatorios) {
+      if (!Array.isArray(grade.colunas) || !grade.colunas.every(c => typeof c === 'string') ||
+          !Array.isArray(grade.linhas) || !grade.linhas.every(r => Array.isArray(r) && r.length === grade.colunas.length && r.every(v => typeof v === 'string'))) throw Error();
+      const tabela = document.createElement('table');
+      const header = tabela.createTHead().insertRow();
+      for (const coluna of grade.colunas) header.append(elemento('th',coluna));
+      const body = tabela.createTBody();
+      for (const linha of grade.linhas.slice(0,200)) {
+        const row = body.insertRow();
+        for (const valor of linha) row.append(elemento('td',valor));
+      }
+      const scroll = document.createElement('div');
+      scroll.className = 'scroll';
+      scroll.append(tabela);
+      fragmento.append(elemento('h3',grade.titulo),elemento('p',grade.linhas.length + ' linhas no arquivo' + (grade.linhas.length > 200 ? ' · exibindo as primeiras 200' : '')),scroll);
+    }
+    resultado.append(fragmento);
+    statusEl.textContent = 'Arquivo aberto neste navegador.';
+  } catch {
+    if (id === leitura) statusEl.textContent = 'Escolha um JSON gerado pelo favorito Salvar relatório do MES.';
+  }
+};
+</script></html>
