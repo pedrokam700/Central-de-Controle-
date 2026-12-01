@@ -26,13 +26,20 @@ from canonical import export_revision
 
 # ExtJS-shaped stores return fixtures for the supplied line/period/model filters.
 # The summary has no selectable DOM node. The active path must never need one.
-FIXTURE = """({line,counts,summary,group,units,fault,quantity}) => {
+FIXTURE = """({line,counts,summary,group,units,fault,quantity,fpy,checkFpy,start,triplicates,xf002}) => {
   const grids=[];
-  const data=Object.entries(counts).flatMap(([name,count],model)=>Array.from({length:count},(_,i)=>({
-    lineId:line,productModel:name,lotId:'LAB-'+model+'-'+Math.floor(i/2),
-    defectOper:i<2?'OP0':'OP'+(i%2),defectCode:i<10?'A':'B',defectDesc:'synthetic',
-    defectTime:new Date(Date.UTC(2026,10,26,14,0,Math.floor(i/2))),repairComment:'lab'
-  })));
+  const hour=Number(start.slice(11,13));
+  const first=new Date(start.slice(0,13)+':00:00-03:00').getTime();
+  const data=Object.entries(counts).flatMap(([name,count],model)=>Array.from({length:count},(_,i)=>{
+    const identity=triplicates?(i<triplicates*3?Math.floor(i/3):i):Math.floor(i/2);
+    return {
+      lineId:line,productModel:name,lotId:'LAB-'+model+'-'+identity,
+      defectOper:triplicates||i<2?'OP0':'OP'+(i%2),
+      defectCode:triplicates?(i<3?'XF002':'LAB-D'+identity):i<10?'A':'B',defectDesc:'synthetic',
+      defectTime:new Date(first+identity*1000),timeZone:String(hour).padStart(2,'0'),
+      repairTime:new Date(first+2*86400000),repairComment:fault==='native25Revised'&&i<3?'checked':'lab'
+    };
+  }));
   const requests=[];
   function grid(itemId){
     const store={pageSize:20,currentPage:1,rows:[],total:0,proxy:{extraParams:{}},reads:{},
@@ -45,7 +52,7 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity}) => {
         const filtered=data.filter(r=>!allowed.length||allowed.includes(r.productModel));
         let result=[];
         if(itemId==='grdListByConds'){
-          result=summary.map(name=>({lineIdNew:line,prodModel:name,qty:quantity,totalDefectQty:units,fpy:95,checkFpy:96}));
+          result=summary.map(name=>({lineIdNew:line,prodModel:name,qty:quantity,totalDefectQty:units,fpy,checkFpy}));
         }else if(itemId==='grdListByConds2'){
           result=summary.length?[{lineId:line,qty:quantity}]:[];
         }else if(itemId==='grdListDetail'){
@@ -53,9 +60,12 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity}) => {
           if(fault==='foreign'&&result.length)result[0].lineId='TAN10101';
           if(fault==='missingLine'&&result.length)delete result[0].lineId;
           if(fault==='blankUnsupported'&&!p.prodModel)result=[];
+          if(fault==='staleDetail'&&result.length>20)
+            result[20].defectTime=new Date(first-86400000);
         }else{
           result=fault==='unpagedGrouping'
             ? Array.from({length:group},(_,i)=>({defectCode:'D'+i,qty:1}))
+            : xf002 ? [{defectCode:'XF002',qty:xf002},{defectCode:'LAB-G',qty:group-xf002}]
             : group? [{defectCode:'A',qty:group}]:[];
         }
         // Each response has its own captured request, independent of extraParams.
@@ -70,7 +80,7 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity}) => {
         if((fault==='unstablePage'&&page===2||fault==='unstableSingle'&&page===1)&&
            itemId==='grdListDetail'&&this.reads[page]%2===0&&batch.length)
           batch[0]={...batch[0],repairComment:'mutation'};
-        if(fault==='incomplete'&&itemId==='grdListDetail'&&page===2)batch.pop();
+        if((fault==='incomplete'||fault==='truncatedNative25')&&itemId==='grdListDetail'&&page===2)batch.pop();
         this.rows=batch.map(data=>({data}));
         options.callback(this.rows,{page,request:{params:opParams},resultSet:{total:this.total}},true);
       }
@@ -133,26 +143,35 @@ def run():
             ("unpagedGrouping",primary(48),40,[],None),
             ("greaterGrouped",primary(15),16,[],None),
             ("long",{"CPH2817BR":3000,"CPH2815BR":775},3639,["CPH2817BR"],3300),
+            *((name,{"LAB-MODEL":25},15,["LAB-MODEL"],10)
+              for name in ("native25","native25Revised","truncatedNative25","staleDetail")),
+            ("native9",{"LAB-MODEL":9},7,["LAB-MODEL"],4),
             *((name, primary(60 if name in ("repeatPage","unstablePage","incomplete") else 15),11,[],None)
               for name in ("repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
                            "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage"))
         ]
         invalid_cases={"repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
-                       "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage"}
+                       "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage",
+                       "truncatedNative25","staleDetail"}
         revisions={}
         for name,counts,group,summary,units in cases:
             if args.case and args.case != name:
                 continue
             line="TAN10103" if name=="control" else "TAN10102"
-            quantity=1786
+            native25=name in ("native25","native25Revised","truncatedNative25","staleDetail")
+            native9=name=="native9"
+            quantity,fpy,check_fpy=(330,96.97,96.97) if native25 else (204,98.04,98.04) if native9 else (1786,95,96)
             start,end={
                 "emptySummary15":("2026-11-26T11:00","2026-11-26T12:00"),
                 "emptySummary11":("2026-11-27T13:00","2026-11-27T14:00"),
                 "long":("2026-09-01T07:00","2026-10-31T07:00"),
-            }.get(name,("2026-11-25T07:00","2026-11-26T07:00"))
+            }.get(name,("2026-11-30T14:00","2026-11-30T15:00") if native25 else
+                       ("2026-11-30T11:00","2026-11-30T12:00") if native9 else
+                       ("2026-11-25T07:00","2026-11-26T07:00"))
             page.goto("http://fixture.invalid/asymes/home#UAWIP.form.VwFpyInquireView")
             page.evaluate(FIXTURE,dict(line=line,counts=counts,group=group,units=units,quantity=quantity,
-                                      summary=summary,fault=name))
+                                      fpy=fpy,checkFpy=check_fpy,start=start,triplicates=3 if native25 else int(native9),
+                                      xf002=5 if native25 else 3 if native9 else 0,summary=summary,fault=name))
             invalid=name in invalid_cases
             with agent.STORE.connect() as db:
                 before=db.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
@@ -162,9 +181,11 @@ def run():
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     result=pool.submit(agent.ingest_3028_live,mode="custom",lines=[line],
                           start_at=start,end_at=end).result()
-            except ValueError:
+            except ValueError as exc:
                 if not invalid:
                     raise
+                if name=="staleDetail":
+                    assert "horário da falha" in str(exc),exc
                 with agent.STORE.connect() as db:
                     assert db.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]==before
                 print(name,"rejected before publication",flush=True)
@@ -181,7 +202,15 @@ def run():
             integral=captured["detail"]["records"]
             individual=page.evaluate("scope=>byModel(scope)",captured["filters"]["detail"])
             assert multiset(integral)==multiset(individual)
-            assert max(multiset(integral).values())==2
+            assert max(multiset(integral).values())==(3 if native25 or native9 else 2)
+            if native25 or native9:
+                first=20 if native25 else 9
+                assert Counter(multiset(integral[:first]).values())==({1:11,3:3} if native25 else {1:6,3:1})
+                pages=captured["detail"]["pageResults"]
+                assert [(p["page"],p["count"]) for p in pages]==([(1,20),(2,5)] if native25 else [(1,9)])
+                assert sum(row["qty"] for row in captured["grouped"]["records"] if row["defectCode"]=="XF002")==(
+                    5 if native25 else 3)
+                assert validation["unique_pcbas"]==(19 if native25 else 7)
             with agent.STORE.connect() as db:
                 stored=[json.loads(r[0])["raw"] for r in db.execute(
                     "SELECT raw_json FROM defect_observations WHERE snapshot_id=?",(sid,))]
@@ -189,9 +218,13 @@ def run():
             payload=export_revision(agent.STORE,sid,line)
             assert Counter(row["product_model"] for row in payload["datasets"]["defects"])==counts
             assert payload["summary"]["quantity"]==(quantity if len(summary)==1 else None)
-            if name=="single":
+            if native25 or native9:
+                assert (payload["summary"]["fpy"],payload["summary"]["check_fpy"])==(fpy,check_fpy)
+                assert payload["summary"]["defect_rows"]==total
+                assert len({row["record_id"] for row in payload["datasets"]["defects"]})==total
+            if name in ("single","native25"):
                 revisions[sid]=payload
-            if name=="revised":
+            if name in ("revised","native25Revised"):
                 for old_id,old in revisions.items():
                     assert export_revision(agent.STORE,old_id,line)==old
             page.goto("http://fixture.invalid/ui")
@@ -204,6 +237,8 @@ def run():
             }""",payload)
             page.locator("#dashMesLine").select_option(line)
             assert page.locator("#dashMesRecords .stat-value").inner_text().replace(".","")==str(total)
+            if native25 or native9:
+                assert page.locator(".mes-metrics .stat").filter(has_text="Quantidade").locator(".stat-value").inner_text()==str(quantity)
             for model,count in counts.items():
                 page.locator("#dashMesProduct").select_option(model)
                 assert page.locator("#dashMesRecords .stat-value").inner_text().replace(".","")==str(count)

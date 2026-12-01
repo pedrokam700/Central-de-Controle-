@@ -15,7 +15,7 @@ LINE = "TAN10102"
 SCOPE = dict(lineId=LINE, dateFrom="20261126", dateTo="20261126", startTimeZone="11", endTimeZone="12")
 
 
-def capture(summary=(), grouping=(), details=(), classification=()):
+def capture(summary=(), grouping=(), details=(), classification=(), scope=SCOPE):
     data = dict(summary=summary, classification=classification, grouped=grouping, detail=details)
     result, replay, filters = {}, {}, {}
     for name, rows in data.items():
@@ -23,8 +23,8 @@ def capture(summary=(), grouping=(), details=(), classification=()):
                  for i in range(0,len(rows),2)] or [dict(records=[], total=0, scopeProof="request")]
         result[name] = dict(total=len(rows),pageSize=2,batches=pages)
         replay[name] = copy.deepcopy(pages)
-        filters[name] = {**SCOPE, **({"prodModel":""} if name in ("detail","grouped") else {})}
-    return dict(lineId=LINE, baseParams=dict(SCOPE), filters=filters, first=result, recheck=replay,
+        filters[name] = {**scope, **({"prodModel":""} if name in ("detail","grouped") else {})}
+    return dict(lineId=LINE, baseParams=dict(scope), filters=filters, first=result, recheck=replay,
                 scope_columns=dict(detail=dict(line="lineId", model="productModel")))
 
 
@@ -33,6 +33,38 @@ def detail(pcba, model="M1"):
 
 
 class Period(unittest.TestCase):
+    def test_matching_requests_and_pages_cannot_validate_a_stale_same_line_record(self):
+        for stamp, hour in (("2026-11-25T14:31:00Z", "11"),
+                            ("2026-11-26T16:15:00Z", "13")):
+            row = dict(detail("A"), defectTime=stamp, timeZone=hour)
+            with self.subTest(stamp=stamp), self.assertRaisesRegex(ValueError, "horário da falha"):
+                _checked_capture(capture(details=[row]), LINE, SCOPE)
+
+    def test_native_hour_rounding_and_local_midnight(self):
+        from ames_3028_live import _ames_window
+        window = _ames_window("2026-11-30T23:45:00", "2026-12-01T00:10:00")
+        scope = {key: window[key] for key in SCOPE if key != "lineId"} | {"lineId": LINE}
+        rows = [
+            dict(detail("A"), defectTime="2026-12-01T02:00:00Z", timeZone="23"),
+            dict(detail("B"), defectTime="2026-12-01T00:45:00-03:00", timeZone=0),
+            dict(detail("C"), defectTime="2026-12-01T04:00:00Z", timeZone="01"),
+        ]
+        self.assertEqual(_checked_capture(capture(details=rows, scope=scope), LINE, scope)["detail"]["records"], rows)
+        stale = dict(detail("D"), defectTime="2026-12-01T01:59:59Z", timeZone="22")
+        with self.assertRaisesRegex(ValueError, "horário da falha"):
+            _checked_capture(capture(details=[stale], scope=scope), LINE, scope)
+
+    def test_no_repair_receive_or_ambiguous_time_used_as_defect_scope_proof(self):
+        alternative = dict(repairTime="2026-11-28T14:00:00Z", defectReceiveTime="2026-11-29T14:00:00Z")
+        for evidence in ({}, {"defectTime": "2026-11-25T14:31:00", "timeZone": "11"},
+                         {"defectTime": "not a date", "timeZone": "11"},
+                         {"defectTime": "2026-11-25T14:31:00Z"},
+                         {"defectTime": "2026-11-25T14:31:00Z", "timeZone": "14"},
+                         {"defectTime": "2026-11-26T14:31:00Z", "timeZone": "11"}):
+            row = dict(detail("A"), **alternative, **evidence)
+            with self.subTest(evidence=evidence):
+                self.assertEqual(_checked_capture(capture(details=[row]), LINE, SCOPE)["detail"]["records"], [row])
+
     def test_no_summary_and_native_totals_may_differ_in_either_direction(self):
         rows = [detail("A"), detail("A"), detail("B","M2")]
         for quantity in (0,2,4):
