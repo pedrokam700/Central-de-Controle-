@@ -77,13 +77,17 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
         factoryWallMinute(collectionReceipt.period_end)===selected.end;
       const agent=store.agent(),agentSource=agent.status==='connected'?agent.capabilities?.source_id:null;
       const sameLocalAgent=()=>agentSource&&store.agent().status==='connected'&&
-        store.agent().capabilities?.source_id===agentSource;
+        store.agent().capabilities?.source_id===agentSource&&(!collectionReceipt?.instance_id||
+          (collectionReceipt.source_id===agentSource&&
+           collectionReceipt.instance_id===store.agent().capabilities?.collector_3028?.instance_id));
+      const promised=collectionReceipt?.revisions?.[line];
+      const matchesReceipt=e=>e.history_source==='local'&&e.source_id===agentSource&&
+        (!promised||e.snapshot_revision===promised.revision);
       // SQLite may finish publishing the exact local history row just after
       // 3028 reports completion. Retry only this verified job/period/PC, for
       // less than two seconds; each wait remains cancellable by a new reading.
       if(expectCollectedLocal&&sameLocalAgent()){
-        const indexed=()=>entries.some(e=>e.history_source==='local'&&
-          e.source_id===agentSource&&String(e.snapshot_id)===String(collectedId));
+        const indexed=()=>entries.some(e=>matchesReceipt(e)&&String(e.snapshot_id)===String(collectedId));
         for(const delay of [120,300,600]){
           if(indexed()||!sameLocalAgent())break;
           await retryWait(delay);
@@ -112,8 +116,7 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
       // for the exact authenticated job snapshot, read the pending local row
       // first so history.open can export r23. If it fails, the usual degraded
       // recovery path still preserves the old immutable revision as history.
-      const matchingJobLocal=id=>entries.filter(e=>e.history_source==='local'&&
-        e.source_id===agentSource&&String(e.snapshot_id)===String(id))
+      const matchingJobLocal=id=>entries.filter(e=>matchesReceipt(e)&&String(e.snapshot_id)===String(id))
         .sort((a,b)=>Number(b.revision_pending===true)-Number(a.revision_pending===true)||
           Number(b.snapshot_revision||0)-Number(a.snapshot_revision||0))[0]||null;
       const verifiedCollection=expectCollectedLocal&&sameLocalAgent()
@@ -168,7 +171,8 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
         // If the source is also on Firebase, the remote row can have the same
         // timestamp. Read the proven on-machine snapshot requested by this
         // job first, without deleting or rewriting any historical revision.
-        entries=[verifiedRefresh,...entries.filter(e=>e!==verifiedRefresh)];
+        entries=promised&&verifiedCollection?[verifiedCollection]:
+          [verifiedRefresh,...entries.filter(e=>e!==verifiedRefresh)];
       }
       let unreadable=0,lastFailure=null;
       for(const entry of entries){
@@ -179,6 +183,8 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
           if(payload.line_id!==line||payload.source_id!==entry.source_id||
             String(payload.snapshot_id)!==String(entry.snapshot_id)||
             (!materialized&&payload.snapshot_revision!==entry.snapshot_revision))
+            throw Error('historical_identity_mismatch:'+line);
+          if(entry===verifiedCollection&&promised&&payload.content_hash!==promised.content_hash)
             throw Error('historical_identity_mismatch:'+line);
           const exact=matchesReadingPeriod(payload,selected);
           const savedSameDay=mode==='today'&&matchesSavedTodayCapture(payload,selected);

@@ -504,7 +504,8 @@ class Handler(a.Handler):
                             "package_root":str(a.BASE_DIR.parent.resolve()),"scheduler":a.MES.snapshot(),"process_timeline":bool(support.get("ready")),
                             "process_contract":"R11_DERIVED_R12_FACTORY_GATE","process_support":support,"cursor":True,"revision":True,
                             "durable_local_ids":True,"native_console":True,"network_guardian":True,
-                            "exact_trace_targets":True,"component_history":True})
+                            "exact_trace_targets":True,"component_history":True,
+                            "collector_3028":getattr(a,"AGENT_3028_RUNTIME",None)})
             except Exception as exc:self._send({"error":type(exc).__name__,"message":str(exc)},500)
             return
         if u.path=="/api/v1/health":

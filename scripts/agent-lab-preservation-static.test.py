@@ -13,6 +13,7 @@ ALLOWED = {
  # Exact component mode scope, pinned by the installation source contract.
  'ames/agent/agent_3012_patch.py',
  'ames/agent/agent_entry.py',
+ 'ames/agent/agent_hardened_entry.py',
  'ames/agent/engine_bridge.py',
  'ames/console-sn-material-investigation.mjs',
  'ames/console-i18n.mjs',
@@ -122,17 +123,18 @@ class LabSourcePreservation(unittest.TestCase):
                 if path not in ALLOWED:result[path]=identity
             return result
         self.assertEqual(entries(BASE),entries('HEAD'))
-        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent.py').read_bytes()).hexdigest(), 'd26eb806ec620521570b5a3b4cb69d68e83124c8204b54a21886c9a049acba5c', 'Reviewed all-mode 3028 entry and static MIME')
+        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent.py').read_bytes()).hexdigest(), 'd676522bb43fbf0f12d80180f8012923fecf080103c8da3311cc6b9cbe953d96', 'Reviewed all-mode 3028 entry and static MIME')
         for path in ('ames/agent/update_candidate.py',
-                     'ames/agent/agent_hardened_entry.py',
                      'ames/agent/process_r11.py',
                      'tools/ames-workstation/START_AGENT_CANONICAL.ps1',
                      'tools/ames-workstation/KEEP_AGENT_RUNNING.ps1','sw.js'):
             self.assertEqual(git('rev-parse',BASE+':'+path),git('rev-parse','HEAD:'+path))
 
-        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent_entry.py').read_bytes()).hexdigest(), '2f4236e016701c3fd0e219b7ad116392bad6afafd17f7fbdf1a957148c722ba1')
+        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent_entry.py').read_bytes()).hexdigest(), '57a3b91740a6df968cc1f8be2c1c95f693623b176b103cb5f7f650b18a59f627')
 
         self.assertEqual(hashlib.sha256((ROOT/'ames/agent/engine_bridge.py').read_bytes()).hexdigest(), '3e44b7dddb81ee65490c1c514d3ef5c5c651a85e1664e2f039c120b86f96ffbd')
+
+        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent_hardened_entry.py').read_bytes()).hexdigest(), '8c96d8409f9e551667851b3eb5dc9a02dc0ee275d0e505cf3bf83f5e5f3224a9')
 
     def test_lab_entry_cannot_import_operational_chain(self):
         source=(ROOT/'ames/agent/lab_entry.py').read_text()

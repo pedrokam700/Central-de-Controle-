@@ -145,6 +145,12 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
     if(token!==generation)return;
     try {
       const raw=await request('/jobs/'+encodeURIComponent(id));
+      if(token!==generation)return;
+      if(raw.id!==id){
+        publish({job:{...store.agent().job,status:'error',stage:'error'},
+          error:'Identidade do job divergente. Recibo descartado.'},'job-finished');
+        return;
+      }
       // An operator-triggered 3028 run carries only the immutable IDs and
       // period needed to reopen its exact local revision. Do not copy the
       // full MES dashboard, records, or raw job configuration into UI state.
@@ -153,12 +159,32 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       const collected=ids&&typeof ids==='object'&&!Array.isArray(ids)
         ?Object.fromEntries(LINE_IDS.filter(line=>Number.isSafeInteger(Number(ids[line]))&&Number(ids[line])>0)
           .map(line=>[line,String(ids[line])])):null;
-      const collection_receipt=raw.kind==='analysis'&&collected&&Object.keys(collected).length&&
+      const stored=raw.result?.capture_receipt,cap=store.agent()?.capabilities;
+      const liveRuntime=cap?.collector_3028;
+      const sameInstance=stored?.job_id===id&&typeof stored?.source_id==='string'&&stored.source_id===cap?.source_id&&
+        typeof stored.runtime?.instance_id==='string'&&stored.runtime.instance_id===liveRuntime?.instance_id;
+      const revisions=Object.fromEntries(Object.entries(collected||{}).flatMap(([line,snapshot])=>{
+        const revision=stored?.revisions?.[line];
+        return String(revision?.snapshot_id)===snapshot&&Number.isSafeInteger(revision.revision)&&revision.revision>0&&
+          typeof revision.content_hash==='string'?[[line,{revision:revision.revision,content_hash:revision.content_hash}]]:[];
+      }));
+      const transportReceipt=raw.kind==='analysis'&&collected&&Object.keys(collected).length&&
         typeof raw.result?.start_at==='string'&&typeof raw.result?.end_at==='string'
         ?{snapshot_ids:collected,period_start:raw.result.start_at,period_end:raw.result.end_at}:null;
+      const collection_receipt=transportReceipt&&(liveRuntime?
+        (sameInstance?{...transportReceipt,source_id:stored.source_id,instance_id:stored.runtime.instance_id,
+          snapshot_ids:Object.fromEntries(Object.entries(collected).filter(([line])=>Object.hasOwn(revisions,line))),revisions}:null):
+        transportReceipt);
       const pending=hasSavedLines?LINE_IDS.filter(line=>raw.result?.pending_lines?.includes(line)&&!collected?.[line]):[];
-      const collection_summary=collection_receipt?{
-        ...collection_receipt,source_id:store.agent()?.capabilities?.source_id||null,pending_lines:pending,
+      const countFields=['summary_quantity','summary_defective_units','native_grouped_total','native_detail_occurrences','unique_pcbas'];
+      const line_counts=Object.fromEntries((Array.isArray(raw.result?.validations)?raw.result.validations:[])
+        .filter(item=>item?.ok===true&&collected?.[item.line]).map(item=>[item.line,
+          Object.fromEntries(countFields.map(field=>[field,Number.isSafeInteger(item[field])&&item[field]>=0?item[field]:null]))
+        ]));
+      const collection_summary=transportReceipt?{
+        ...transportReceipt,source_id:stored?.source_id||null,pending_lines:pending,revisions,line_counts,
+        started_at:raw.started_at||raw.created_at||null,instance_verified:!!sameInstance,
+        runtime:stored?.job_id===id?stored.runtime:null,
         line_errors:Object.fromEntries(pending.map(line=>{
           const error=raw.result?.line_errors?.[line];
           // Only projected 3028 validation diagnostics, never a browser stack or raw rows.

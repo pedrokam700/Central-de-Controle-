@@ -300,9 +300,28 @@ test('a terminal partial job exposes its sanitized reason and retries by authent
  const html=collectionStatus(h.store.agent());
  assert.match(html,/Concluída parcialmente — 2 de 3 linhas salvas/);
  assert.match(html,/Linha 2.*agrupado=11, detalhe=15/);
+ assert.match(html,/<details><summary>Diagnóstico da coleta<\/summary>/);
  assert.doesNotMatch(html,/99%|<progress/);
  await h.client.collect('retry_pending',{});
  const last=h.calls.filter(c=>c.key==='runs').at(-1).body;
  assert.deepEqual(last,{preset:'retry_pending',job_id:'J',request_id:last.request_id});
+ h.client.clear();
+});
+
+test('a 3028 receipt from another instance stays historic despite the same database and window',async()=>{
+ const h=harness();
+ h.routes['v2/capabilities'].collector_3028={instance_id:'new'};
+ await h.client.connect();
+ const receipt={job_id:'J',source_id:'test-source',runtime:{instance_id:'old'},
+   revisions:{[line]:{snapshot_id:9,revision:1,content_hash:'a'.repeat(64)}}};
+ h.routes['jobs/J']={id:'J',kind:'analysis',status:'done',result:{
+   snapshot_ids:{[line]:9},start_at:'2026-11-26T07:00',end_at:'2026-11-27T07:00',capture_receipt:receipt}};
+ await h.client.collect('previous_day',scope);await h.tick();
+ assert.equal(h.store.agent().job.collection_summary.instance_verified,false);
+ assert.equal(h.store.agent().job.collection_receipt,null);
+ receipt.runtime.instance_id='new';
+ await h.client.collect('previous_day',scope);await h.tick();
+ assert.equal(h.store.agent().job.collection_receipt.revisions[line].revision,1);
+ assert.equal(h.store.agent().job.collection_summary.instance_verified,true);
  h.client.clear();
 });

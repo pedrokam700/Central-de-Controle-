@@ -75,6 +75,10 @@ for(const name of [...new Set(names)]){
     output=output.replace('const FIREBASE_SDK=Object.freeze([',"ASSETS.push(BASE+'vendor/browser/sheetjs/0.20.3/xlsx.full.min.js');\nconst FIREBASE_SDK=Object.freeze([");
     fs.writeFileSync(target,output);
   }
+  else if(name==='ames/console-monitor-runtime.mjs'){
+    const source=fs.readFileSync(name,'utf8');
+    fs.writeFileSync(target,localBrowserImports(source.replace("'__CENTRAL_FRONTEND_SHA__'",JSON.stringify(sha||''))));
+  }
   else if(/\.(?:js|mjs)$/.test(name))fs.writeFileSync(target,localBrowserImports(fs.readFileSync(name,'utf8')));
   else fs.copyFileSync(name,target);
 }

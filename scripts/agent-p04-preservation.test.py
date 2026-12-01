@@ -13,6 +13,7 @@ ALLOWED={
  # Exact component mode scope, pinned by the installation source contract.
  'ames/agent/agent_3012_patch.py',
  'ames/agent/agent_entry.py',
+ 'ames/agent/agent_hardened_entry.py',
  'ames/agent/engine_bridge.py',
  'ames/console-sn-material-investigation.mjs',
  'ames/console-i18n.mjs',
@@ -96,7 +97,7 @@ class P04Preservation(unittest.TestCase):
         def tree(ref):
             return {p:i for row in git('ls-tree','-r',ref).splitlines() for i,p in [row.split('\t',1)] if p not in ALLOWED}
         self.assertEqual(tree(BASE),tree('HEAD'))
-        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent.py').read_bytes()).hexdigest(), 'd26eb806ec620521570b5a3b4cb69d68e83124c8204b54a21886c9a049acba5c', 'Reviewed all-mode 3028 entry and static MIME')
+        self.assertEqual(hashlib.sha256((ROOT/'ames/agent/agent.py').read_bytes()).hexdigest(), 'd676522bb43fbf0f12d80180f8012923fecf080103c8da3311cc6b9cbe953d96', 'Reviewed all-mode 3028 entry and static MIME')
 
     def test_all_existing_business_test_commands_preserved(self):
         for path in ('.github/workflows/ames-lab-isolation.yml','.github/workflows/ames-lab-existing-regressions.yml'):

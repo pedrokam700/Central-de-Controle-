@@ -7,6 +7,58 @@ from zoneinfo import ZoneInfo
 from operational_calendar import DEFAULT_TIMEZONE
 
 
+class Transient3028Error(ValueError):
+    """A scoped read can be attempted once more without changing its filters."""
+
+
+def running_3028_identity(agent_module, entry_files):
+    """Record the 3028 code executing at boot, separately from the package label."""
+    import hashlib
+    import os
+    from pathlib import Path
+    import re
+    import sys
+    import uuid
+    from datetime import timezone
+    from types import CodeType
+    import ames_3028_live as source
+
+    root = Path(agent_module.BASE_DIR).parent
+    functions = (collect_3028_period, agent_module.ingest_3028_live, source._ames_window)
+    code_hashes = {}
+    manifest_sha = None
+    try:
+        manifest = json.loads((root / "CANDIDATE_MANIFEST.json").read_bytes())
+        package = json.loads((root / "PACKAGE_IDENTITY.json").read_bytes())
+        if not isinstance(manifest, dict) or not isinstance(package, dict) or not isinstance(manifest.get("files"), dict):
+            raise ValueError("missing package identity")
+        declared = manifest.get("sha")
+        if not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{40}", declared) or package.get("sha") != declared:
+            raise ValueError("package identity mismatch")
+        for path in map(Path, entry_files):
+            resolved = path.resolve()
+            if hashlib.sha256(resolved.read_bytes()).hexdigest() != manifest["files"].get(resolved.relative_to(root).as_posix()):
+                raise ValueError("entrypoint hash mismatch")
+        for function in functions:
+            code = function.__code__
+            path = Path(code.co_filename).resolve()
+            raw = path.read_bytes()
+            compiled = compile(raw, code.co_filename, "exec", dont_inherit=True, optimize=sys.flags.optimize)
+            if not any(isinstance(item, CodeType) and item == code for item in compiled.co_consts):
+                raise ValueError("running code differs from source")
+            digest = hashlib.sha256(raw).hexdigest()
+            code_hashes[path.name] = digest
+            if digest != manifest["files"].get(path.relative_to(root).as_posix()):
+                raise ValueError("collector source hash mismatch")
+        manifest_sha = declared
+    except (OSError, ValueError, TypeError, KeyError, SyntaxError):
+        pass
+    return {"pid": os.getpid(), "instance_id": uuid.uuid4().hex,
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "build_sha": manifest_sha, "verified_source_hashes": code_hashes if manifest_sha else {},
+            "loaded_query_sha256": hashlib.sha256(QUERY_LINE_JS.encode()).hexdigest()}
+
+
 def preserve_3028_comment(record):
     """Recover explicit 3028 raw-field aliases without inventing comments.
 
@@ -98,6 +150,14 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
   const linePeriod={...cfg,prodModel:'',procstep:1,orderId:'',workShift:'ALL'};
   const filters={summary:base,classification:base,grouped:linePeriod,detail:linePeriod};
   const saved=entries.map(([,s])=>[s,{...(proxyOf(s).extraParams||{})},s.currentPage||1]);
+  const scopeKeys=['lineId','dateFrom','dateTo','startTimeZone','endTimeZone'];
+  const scopeToken=p=>JSON.stringify(scopeKeys.map(k=>String(p[k]?.trim?.() ?? p[k] ?? '')));
+  const restorable=saved.every(([,p])=>
+    /^TAN1010[123]$/.test(String(p.lineId))&&
+    ['dateFrom','dateTo'].every(k=>/^\d{8}$/.test(String(p[k])))&&
+    ['startTimeZone','endTimeZone'].every(k=>p[k]!==''&&p[k]!=null&&/^(?:[01]?\d|2[0-3])$/.test(String(p[k])))&&
+    scopeToken(p)===scopeToken(saved[0][1]));
+  const timers={requests:0,restore_requests:0,forward_ms:0,recheck_ms:0,restore_ms:0};
   const setParams=(s,p)=>{
     const proxy=proxyOf(s);
     if(proxy.setExtraParams)proxy.setExtraParams({...p});else proxy.extraParams={...p};
@@ -105,11 +165,13 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
 
   function readPage(s,page,params,label){
     setParams(s,params);
+    timers.requests++;
+    if(label==='restauração')timers.restore_requests++;
     return new Promise((resolve,reject)=>{
       const fail=reason=>reject(Error('3028: '+label+' página '+page+' · '+reason));
       const timeout=setTimeout(()=>fail('tempo esgotado'),20000);
       try{
-        s.loadPage(page,{callback(rows,op,success){
+        s.loadPage(page,{params:{...params},callback(rows,op,success){
           clearTimeout(timeout);
           try{
             if(!success || !Array.isArray(rows))return fail('resposta indisponível');
@@ -130,14 +192,17 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
             if(Object.entries(params).some(([k,v])=>!same(k,applied[k],v)||
               [requestParams,operationParams].some(p=>p&&Object.hasOwn(p,k)&&!same(k,p[k],v))))
               return fail('escopo da consulta divergiu');
+            const required=[...scopeKeys,...('prodModel' in params?['prodModel','orderId','workShift']:[])];
+            const scopeParams=requestParams||operationParams;
+            if(required.some(k=>!scopeParams||!Object.hasOwn(scopeParams,k)))
+              return fail('escopo ausente na resposta da operação');
             const result=op?.getResultSet?.() || op?.resultSet;
             const reported=result?.getTotal?.() ?? result?.total;
             const total=s.getTotalCount?.();
             if(!Number.isSafeInteger(total)||total<0||(reported!=null&&Number(reported)!==total))
               return fail('total da resposta não confirmado');
             const records=rows.map(row=>JSON.parse(JSON.stringify(row.getData?.() || row.data)));
-            const scopeProof=Object.keys(params).every(k=>requestParams&&Object.hasOwn(requestParams,k))?'request':
-              Object.keys(params).every(k=>operationParams&&Object.hasOwn(operationParams,k))?'operation':'proxy';
+            const scopeProof=required.every(k=>requestParams&&Object.hasOwn(requestParams,k))?'request':'operation';
             resolve({records,total,scopeProof});
           }catch(e){fail('resposta inválida');}
         }});
@@ -184,24 +249,30 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
   // single-page grids, and the second pass reverses both store and page order.
   try{
     const first={},recheck={};
+    let started=performance.now();
     for(const [name] of entries)first[name]=await forward(name);
+    timers.forward_ms=Math.round(performance.now()-started);
+    started=performance.now();
     for(const [name,s] of [...entries].reverse()){
       const batches=first[name].batches;
       recheck[name]=new Array(batches.length);
       for(let page=batches.length;page>=1;page--)
         recheck[name][page-1]=await readPage(s,page,filters[name],name);
     }
-    return {lineId:cfg.lineId,baseParams:base,filters,
+    timers.recheck_ms=Math.round(performance.now()-started);
+    return {lineId:cfg.lineId,baseParams:base,filters,timers,
       scope_columns:Object.fromEntries(Object.entries(components).map(([name,c])=>[name,lineColumns(c)])),
       first,recheck};
   } finally {
-    // Restore the original store filters and page. Collection never clicks a
-    // production summary row or uses its selection to populate another store.
+    // Reload only a coherent, explicitly scoped previous view. Empty or
+    // mixed residual filters must never generate a factory-wide read.
+    const started=performance.now();
     for(const [s,params,page] of saved){
-      if(!s.isLoading?.()){
+      if(restorable&&!s.isLoading?.()){
         try{await readPage(s,page,params,'restauração');}catch(e){setParams(s,params);}
       }else setParams(s,params);
     }
+    timers.restore_ms=Math.round(performance.now()-started);
   }
 }
 """
@@ -223,7 +294,7 @@ def _verified_grid(name, result, recheck):
             raise ValueError(f"{name}: total ou página {page} incompletos")
         identity = _row_multiset(first["records"])
         if identity != _row_multiset(second["records"]):
-            raise ValueError(f"{name}: conteúdo divergente na releitura da página {page}")
+            raise Transient3028Error(f"{name}: conteúdo divergente na releitura da página {page}")
         signature = frozenset(identity.items())
         if signature in seen:
             raise ValueError(f"{name}: paginação repetida sem identidade independente")
@@ -309,7 +380,7 @@ def _checked_capture(capture, line, requested):
             grid["time_evidence"] = dict(corroborated=corroborated, unconfirmed=grid["total"]-corroborated)
         grids[name] = grid
     return dict(lineId=line, baseParams=capture["baseParams"], filters=capture["filters"],
-                scope_columns=capture["scope_columns"], **grids)
+                scope_columns=capture["scope_columns"], timers=capture.get("timers", {}), **grids)
 
 
 def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
@@ -352,16 +423,20 @@ def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
                 if "3028: " not in str(exc):
                     raise
                 reason = str(exc).split("3028: ", 1)[1].splitlines()[0]
-                raise ValueError(f"3028 {line}: {reason}") from exc
+                kind = (Transient3028Error if reason.endswith((" · tempo esgotado", " · resposta indisponível"))
+                        else ValueError)
+                raise kind(f"3028 {line}: {reason}") from exc
             except ValueError as exc:
-                raise ValueError(f"3028 {line}: {exc}") from exc
+                raise type(exc)(f"3028 {line}: {exc}") from exc
 
             metrics.extend(line_metrics)
             records.extend(details)
             captures.append(captured)
             validations.append(dict(line=line, native_grouped_total=group_count, grouped_total=group_count,
                 native_detail_occurrences=len(details), detail_occurrences=len(details), summary_defective_units=units,
+                summary_quantity=line_metrics[0]["quantity"] if len(line_metrics)==1 else None,
                 detail_time_evidence=captured["detail"]["time_evidence"],
+                timings=captured["timers"],
                 unique_pcbas=len({r["pcba_sn"] for r in details}),
                 extra_defect_occurrences=len(details)-units if units is not None and units <= len(details) else None,
                 grouped_matches_detail=group_count == len(details),

@@ -68,6 +68,11 @@ $p=Get-CimInstance Win32_Process -Filter "ProcessId = $Owner"
   raise
  ready=api(root,'/api/v1/ready');hard=api(root,'/api/v1/hardening/health');cap=api(root,'/api/v1/v2/capabilities')
  assert ready['ready'] is True and hard['integrity']=='ok' and pathlib.Path(cap['package_root']).resolve()==root
+ if root.name=='B':
+  runtime=cap['collector_3028']
+  assert runtime['build_sha']==os.environ['GITHUB_SHA'] and runtime['pid']==ready['pid'],runtime
+  assert runtime['instance_id'] and runtime['loaded_query_sha256'] and len(runtime['verified_source_hashes'])==3
+  record('loaded_3028_qualified_build','PASS',sha=runtime['build_sha'])
  record('native_bootstrap_'+root.name,'PASS',pid=ready['pid'],sqlite=hard['integrity']);return ready['pid']
 def stop(root,pid):
  # Only the exact launcher-owned birth/path recorded by the real starter.
@@ -142,7 +147,9 @@ def main():
              LAB/'B/frontend/Central-de-Controle-/ames'],env=replay_env,timeout=180)
  assert all(line in replay for line in (
   'native25 25 15 line_period_native_grids','native9 9 7 line_period_native_grids',
-  'staleDetail rejected before publication','truncatedNative25 rejected before publication'))
+  'staleDetail rejected before publication','truncatedNative25 rejected before publication',
+  'proxyOnly rejected before publication','restoreUnscoped 245 241 line_period_native_grids',
+  'transientOnce 15 11 line_period_native_grids'))
  record('native_3028_replay_on_extracted_candidate','PASS',checks=len(replay.splitlines()))
  run([py,'-B',ROOT/'scripts/install98/browser-component-history.py',
       LAB/'B/frontend/Central-de-Controle-/ames',LAB/'B/factory-engine'],env=replay_env,timeout=90)

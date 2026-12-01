@@ -376,7 +376,12 @@ def _persist_3028_live(live, *, mode="today", start_at=None, end_at=None, shift=
     }
 
 
-def ingest_3028_live(*, mode="today", start_at=None, end_at=None, shift=None, lines=None):
+def ingest_3028_live(*, mode="today", start_at=None, end_at=None, shift=None, lines=None,
+                     line_callback=None):
+    from collections import deque
+    from time import perf_counter
+    from comment_provenance_3028 import Transient3028Error
+
     if not start_at or not end_at:
         raise RuntimeError("Janela 3028 incompleta")
     arguments = dict(
@@ -391,10 +396,21 @@ def ingest_3028_live(*, mode="today", start_at=None, end_at=None, shift=None, li
         # Preserve discovery from the currently selected row.
         live = collect_live_3028(lines=[], **arguments)
         return _persist_3028_live(live, mode=mode, start_at=start_at, end_at=end_at, shift=shift)
-    saved, errors, captures = {}, {}, []
-    for line in requested:
+    saved, errors, captures, attempts, timings = {}, {}, [], {}, {}
+    work = deque(requested)
+    while work:
+        line = work.popleft()
+        attempts[line] = attempts.get(line, 0) + 1
+        if line_callback:
+            line_callback(line, attempts[line], len(saved), len(requested))
+        started = perf_counter()
         try:
             live = collect_live_3028(lines=[line], **arguments)
+        except Transient3028Error as exc:
+            errors[line] = str(exc)
+            if attempts[line] == 1:
+                work.append(line)
+            continue
         except ValueError as exc:
             errors[line] = str(exc)
             continue
@@ -402,6 +418,8 @@ def ingest_3028_live(*, mode="today", start_at=None, end_at=None, shift=None, li
             # Lost browser/session: retain completed lines and stop navigating.
             errors[line] = str(exc)
             break
+        read_ms = round((perf_counter() - started) * 1000)
+        started = perf_counter()
         try:
             result = _persist_3028_live(live, mode=mode, start_at=start_at, end_at=end_at, shift=shift)
         except Exception as exc:
@@ -410,6 +428,8 @@ def ingest_3028_live(*, mode="today", start_at=None, end_at=None, shift=None, li
                 raise
             break
         saved.update(result["snapshot_ids"])
+        errors.pop(line, None)
+        timings[line] = {"capture_ms": read_ms, "persistence_ms": round((perf_counter() - started) * 1000)}
         captures.append(live)
     if not saved:
         raise ValueError(" | ".join(errors.values()) or "3028: nenhuma linha confirmada")
@@ -419,6 +439,7 @@ def ingest_3028_live(*, mode="today", start_at=None, end_at=None, shift=None, li
     combined.update(requested_lines=requested, records_count=len(combined["records"]))
     return dict(snapshot_id=max(saved.values()), snapshot_ids=saved, live=combined,
                 dashboard=STORE.team_dashboard(list(saved)), line_errors=errors,
+                line_attempts=attempts, line_timings=timings,
                 pending_lines=[line for line in requested if line not in saved])
 
 
@@ -559,15 +580,35 @@ def _run_full_pipeline_job(job_id, cfg):
 
         job = _job_update(job_id, stage="3028", progress=12, message="Consultando 3028 diretamente no A-MES")
         _persist_job(job)
+        def line_progress(line, attempt, saved, total):
+            message = (f"3028 · recuperando {line} · tentativa {attempt}" if attempt > 1 else
+                       f"3028 · consultando {line} · {saved}/{total} linhas salvas")
+            _persist_job(_job_update(job_id, message=message, progress=12 + (75 * saved // total)))
+
         imported = ingest_3028_live(
             mode=cfg.get("mode", "today"), start_at=cfg.get("start_at"), end_at=cfg.get("end_at"),
-            shift=cfg.get("shift"), lines=cfg.get("lines") or [],
+            shift=cfg.get("shift"), lines=cfg.get("lines") or [], line_callback=line_progress,
         )
         snapshot_id = imported["snapshot_id"]
         snapshot_ids = imported.get("snapshot_ids") or {}
         validations = imported.get("live", {}).get("validations") or []
         rows = imported.get("live", {}).get("records_count") or 0
         lines_done = imported.get("live", {}).get("lines") or []
+        receipt = None
+        runtime = globals().get("AGENT_3028_RUNTIME")
+        if runtime:
+            revision_started = time.perf_counter()
+            origin = canonical.source_id(STORE)
+            revisions = {}
+            for line, snapshot in snapshot_ids.items():
+                try:
+                    payload = canonical.export_revision(STORE, snapshot, line, trace_insights)
+                    revisions[line] = {"snapshot_id": snapshot, "revision": payload["snapshot_revision"],
+                                       "content_hash": payload["content_hash"]}
+                except Exception:
+                    revisions[line] = {"snapshot_id": snapshot, "revision": None}
+            receipt = {"job_id": job_id, "source_id": origin, "runtime": runtime, "revisions": revisions}
+            receipt["revision_ms"] = round((time.perf_counter() - revision_started) * 1000)
 
         job = _job_update(
             job_id, status="error" if imported.get("pending_lines") else "done", stage="partial" if imported.get("pending_lines") else "done", progress=100, finished_at=utc_now(),
@@ -576,9 +617,12 @@ def _run_full_pipeline_job(job_id, cfg):
             result={
                 "snapshot_id": snapshot_id,
                 "snapshot_ids": snapshot_ids,
-                "dashboard": STORE.team_dashboard(lines_done),
+                "dashboard": imported["dashboard"],
                 "records_3028": rows,
                 "line_errors": imported.get("line_errors", {}),
+                "line_attempts": imported.get("line_attempts", {}),
+                "line_timings": imported.get("line_timings", {}),
+                "capture_receipt": receipt,
                 "pending_lines": imported.get("pending_lines", []),
                 "lines": lines_done,
                 "validations": validations,

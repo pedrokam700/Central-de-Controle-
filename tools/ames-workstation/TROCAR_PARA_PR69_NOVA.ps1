@@ -202,6 +202,13 @@ function Read-OnlySwitchPreflight {
     return [pscustomobject]$result
   }
   $result.status='IDENTIFIED_ACTIVE';$result.reason='OBSERVED_ONLY_NOT_UPDATE_AUTHORIZATION'
+  $result.listener_pid=[int]$owners[0]
+  $result.collector_on_disk_sha256=$null
+  try {
+    $adapter=Join-Path $root 'ames-agent\comment_provenance_3028.py'
+    Assert-ReadOnlySwitchPath $adapter
+    $result.collector_on_disk_sha256=(Get-FileHash -LiteralPath $adapter -Algorithm SHA256).Hash.ToLowerInvariant()
+  }catch{}
   return [pscustomobject]$result
 }
 function WriteRun($value){

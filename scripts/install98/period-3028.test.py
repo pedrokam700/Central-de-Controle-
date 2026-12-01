@@ -124,16 +124,20 @@ class Period(unittest.TestCase):
         import ast
         import tempfile
         from store import Store, stable_json, utc_now
-        from comment_provenance_3028 import preserve_3028_comment
+        from comment_provenance_3028 import preserve_3028_comment, Transient3028Error
         tree = ast.parse((Path(__file__).resolve().parents[2] / "ames/agent/agent.py").read_text())
         names = {"ingest_3028_live", "_persist_3028_live"}
         functions = [fn for fn in tree.body if getattr(fn, "name", None) in names]
         calls = []
+        transient = False
         def read(**request):
             for line in request["lines"]:
                 calls.append(line)
                 if line == "L2":
-                    raise ValueError("test: response for a different model")
+                    if transient and calls.count(line) == 1:
+                        raise Transient3028Error("3028 L2: detail · resposta indisponível")
+                    if not transient:
+                        raise ValueError("test: response for a different model")
             return {"lines": [line], "line_metrics": [{"line": line, "quantity": 12}]}
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "synthetic.sqlite")
@@ -152,11 +156,19 @@ class Period(unittest.TestCase):
             with store.connect() as con:
                 self.assertEqual(con.execute("SELECT count(*) FROM snapshots").fetchone()[0], 6)
                 self.assertEqual(con.execute("SELECT count(*) FROM line_metrics WHERE line='L2'").fetchone()[0], 0)
+            calls.clear()
+            transient = True
+            recovered = context["ingest_3028_live"](lines=["L1","L2","L3"],
+                                                    start_at=START.isoformat(),end_at=END.isoformat())
+            self.assertEqual(calls, ["L1","L2","L3","L2"])
+            self.assertEqual(recovered["line_attempts"], {"L1":1,"L2":2,"L3":1})
+            self.assertEqual(recovered["pending_lines"], [])
+            self.assertEqual(recovered["line_errors"], {})
             store.rebuild_cora_index = Mock(side_effect=RuntimeError("synthetic index failure"))
             with self.assertRaises(RuntimeError):
                 context["ingest_3028_live"](lines=["L1"], start_at="a", end_at="b")
             with store.connect() as con:
-                self.assertEqual(con.execute("SELECT count(*) FROM snapshots").fetchone()[0], 6)
+                self.assertEqual(con.execute("SELECT count(*) FROM snapshots").fetchone()[0], 9)
 
     def test_occurrence_identity_multiplicity_and_historical_removals(self):
         from store import Store, defect_key

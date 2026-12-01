@@ -129,16 +129,20 @@ export function collectionStatus(state){
   const error=state.error?`<div role="alert" class="notice warn">${esc(state.error)}</div>`:'';
   if(state.submitting)return error+'<p role="status">Iniciando rastreabilidade...</p>';
   if(!job)return error||'<p>Nenhuma coleta iniciada nesta sessão.</p>';
-  if(job.kind==='analysis'&&job.stage==='partial'&&job.collection_summary){
+  if(job.kind==='analysis'&&job.collection_summary){
     const receipt=job.collection_summary,lines=Object.keys(receipt.snapshot_ids),pending=receipt.pending_lines;
-    const heading=t('Concluída parcialmente','Partially completed')+' — '+lines.length+
+    const heading=(pending.length?t('Concluída parcialmente','Partially completed'):t('Coleta concluída','Collection completed'))+' — '+lines.length+
       t(' de ',' of ')+(lines.length+pending.length)+t(' linhas salvas',' lines saved');
+    const counts=[['summary_quantity','Produzidas','Produced'],['summary_defective_units','Unidades defeituosas','Defective units'],
+      ['native_grouped_total','Agrupamento','Grouped'],['native_detail_occurrences','Ocorrências','Occurrences'],['unique_pcbas','PCBAs distintas','Distinct boards']];
     return `${error}<div class="ames-job-head" role="status"><b>${heading}</b><span>Job ${esc(job.id)}</span></div>
       <p>${esc(formatFactoryDateTime(receipt.period_start))} → ${esc(formatFactoryDateTime(receipt.period_end))} ·
-        ${t('Origem local','Local source')} ${esc(receipt.source_id||'—')}</p>
-      <ul>${lines.map(line=>`<li>${esc(friendlyLine(line))} · snapshot ${esc(receipt.snapshot_ids[line])}</li>`).join('')}
+        ${t('Origem local','Local source')} ${esc(receipt.source_id||'—')} · ${esc(formatFactoryDateTime(receipt.started_at))}
+        · ${receipt.instance_verified?t('Instância atual confirmada','Current instance verified'):t('Instância do recibo não confirmada','Receipt instance unverified')}</p>
+      <ul>${lines.map(line=>`<li>${esc(friendlyLine(line))} · snapshot ${esc(receipt.snapshot_ids[line])}${receipt.revisions?.[line]?' / r'+esc(receipt.revisions[line].revision):''}${receipt.line_counts?.[line]?'<br><small>'+counts
+        .map(([key,pt,en])=>t(pt,en)+' '+esc(receipt.line_counts[line][key]??'—')).join(' · ')+'</small>':''}</li>`).join('')}
       ${pending.map(line=>`<li>${esc(friendlyLine(line))} · ${esc(receipt.line_errors[line])}</li>`).join('')}</ul>
-      ${pending.length?`<button type="button" class="button secondary" data-agent-action="retry_pending"${state.submitting||state.status!=='connected'?' disabled':''}>${t('Repetir somente linhas pendentes','Retry pending lines only')}</button>`:''}`;
+      ${pending.length?`<details><summary>${t('Diagnóstico da coleta','Collection diagnostics')}</summary><button type="button" class="button secondary" data-agent-action="retry_pending"${state.submitting||state.status!=='connected'?' disabled':''}>${t('Repetir somente linhas pendentes','Retry pending lines only')}</button></details>`:''}`;
   }
   const mode=job.scope?.trace_mode||job.result?.scope?.trace_mode||'full';
   const progress=job.stage_progress||{};
