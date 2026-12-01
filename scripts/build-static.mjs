@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const sha=process.env.VERCEL_GIT_COMMIT_SHA||process.env.COMMIT||process.env.GITHUB_SHA||null;
 const out=path.resolve(process.env.CENTRAL_STATIC_OUT||'dist');
-const names=['index.html','app.js','offline-bootstrap.mjs','styles.css','mobile.css','sw.js','manifest.webmanifest','ames/relatorio-local.html'];
+const names=['index.html','app.js','offline-bootstrap.mjs','styles.css','mobile.css','sw.js','manifest.webmanifest','ames/central-mes-3028.zip'];
 const allowed=/\.(mjs|css|svg|png|json)$/;
 
 function collect(dir){
