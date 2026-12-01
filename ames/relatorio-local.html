@@ -6,12 +6,128 @@
 :root{font:16px/1.5 system-ui,sans-serif;color:#132f3b;background:#f4f7f8}body{max-width:72rem;margin:auto;padding:clamp(1rem,4vw,3rem)}h1,h2{line-height:1.15}section{background:white;border:1px solid #ccd9da;border-radius:12px;padding:1.3rem;margin:1rem 0}a{color:#005a59}a.action{display:inline-block;background:#075b5b;color:white;border-radius:6px;padding:.5rem 1rem;text-decoration:none}a:focus-visible,input:focus-visible{outline:3px solid #ab5523;outline-offset:3px}table{border-collapse:collapse;font-size:.9rem}th,td{text-align:left;padding:.45rem .7rem;border-bottom:1px solid #ccd9da;white-space:pre-wrap}th{background:#e6f1f1}.scroll{overflow:auto;max-height:65vh}input{max-width:100%}
 </style>
 <main><h1>Relatórios do A-MES</h1>
+<div id="consulta"></div>
+<p>Para consultar dentro da sua sessão do A-MES, arraste <a id="atalhoConsulta" draggable="true">Consultar 3028 no MES</a> para a barra de favoritos e use esse atalho na aba do MES.</p>
 <section><h2>Salvar um relatório em JSON</h2>
 <p>Na primeira vez, arraste <a id="favorito" draggable="true">Salvar relatório do MES</a> para a barra de favoritos. No Chrome ou Edge, use Ctrl + Shift + B para mostrar a barra.</p>
 <p>Abra o relatório que você quer no MES e clique no favorito. Ele salva no computador os dados das grades abertas na página atual.</p>
 <a class="action" href="http://172.29.185.215/asymes/home" target="_blank" rel="noopener noreferrer">Abrir A-MES</a></section>
 <section><h2>Consultar um JSON</h2><label>Arquivo do relatório <input id="arquivo" type="file" accept=".json,application/json"></label><p role="status" id="status"></p><div id="resultado"></div></section>
 </main><script>
+function montarConsulta3028(host) {
+  const mes = 'http://172.29.185.215';
+  const painel = document.createElement('section');
+  host.append(painel);
+  painel.innerHTML = `<h2>Consultar resumo 3028</h2>
+    <form><label>Linha <select name="linha">
+      <option value="">Todas as linhas</option><option>TAN10101</option><option>TAN10102</option><option>TAN10103</option>
+    </select></label>
+    <label>De <input name="inicio" type="datetime-local" step="3600" required></label>
+    <label>Até <input name="fim" type="datetime-local" step="3600" required></label>
+    <button type="submit">Consultar 3028</button></form>
+    <p role="status"></p><div style="overflow:auto"></div>`;
+  const form = painel.querySelector('form');
+  const campos = form.elements;
+  const status = painel.querySelector('[role=status]');
+  const saida = painel.querySelector('div');
+  const botao = form.querySelector('button');
+  const inicio = new Date();
+  if (inicio.getHours() < 8) inicio.setDate(inicio.getDate() - 1);
+  const dataLocal = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+  campos.inicio.value = dataLocal(inicio) + 'T08:00';
+  const fim = new Date(inicio);
+  fim.setDate(fim.getDate()+1);
+  campos.fim.value = dataLocal(fim) + 'T08:00';
+  const limpar = () => { saida.replaceChildren(); status.textContent = ''; };
+  form.addEventListener('input', limpar);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (botao.disabled) return;
+    limpar();
+    const de = campos.inicio.value, ate = campos.fim.value, linha = campos.linha.value;
+    if (!de || ate <= de || ![de,ate].every(v => v.endsWith(':00'))) {
+      status.textContent = 'Selecione horas inteiras e um fim posterior ao início.'; return;
+    }
+    const filtros = {area:'TA', productionType:'LC', procstep:'1',
+      dateFrom:de.slice(0,10).replaceAll('-',''), startTimeZone:de.slice(11,13),
+      dateTo:ate.slice(0,10).replaceAll('-',''), endTimeZone:ate.slice(11,13)};
+    if (linha) filtros.lineId = linha;
+    const controles = Array.from(campos);
+    controles.forEach(c => c.disabled = true);
+    status.textContent = 'Consultando o A-MES…';
+    try {
+      const rows = [];
+      let total;
+      const limit = 10;
+      const paginas = new Set();
+      for (let page=1; ; page++) {
+        const url = new URL('/asymes/service/AwipViewFpyInquireList.json',mes);
+        url.searchParams.set('_dc', Date.now());
+        const res = await fetch(url, {method:'POST',credentials:'include',cache:'no-store',
+          redirect:'error',signal:AbortSignal.timeout(30000),
+          headers:{'Content-Type':'application/json','Accept':'application/json'},
+          body:JSON.stringify({...filtros, page, start:(page-1)*limit, limit})});
+        if (!res.ok) throw Error('O A-MES respondeu com HTTP ' + res.status + '.');
+        if (!res.headers.get('content-type')?.includes('application/json')) throw Error('O MES não retornou JSON. Verifique seu login no A-MES.');
+        const data = await res.json();
+        if (data.success !== true || !Array.isArray(data.list) || !Number.isSafeInteger(data.total) || data.total < 0)
+          throw Error('O MES não confirmou o resultado da consulta 3028.');
+        if (total !== undefined && total !== data.total) throw Error('O total mudou durante a consulta. Consulte novamente.');
+        total = data.total;
+        const assinatura = JSON.stringify(data.list);
+        if (paginas.has(assinatura) || data.list.length > limit || rows.length + data.list.length > total)
+          throw Error('O MES retornou páginas inconsistentes.');
+        paginas.add(assinatura);
+        for (const r of data.list) {
+          if (!r || !String(r.lineId ?? '').trim() || [r.qty,r.totalDefectQty,r.fpy].some(v => v == null || v === ''))
+            throw Error('O resumo retornou sem os campos esperados.');
+          if (linha && String(r.lineId).trim() !== linha)
+            throw Error('O MES retornou outras linhas para o filtro selecionado. Consulte todas as linhas para ver o consolidado.');
+          rows.push(r);
+        }
+        if (rows.length === total) break;
+        if (data.list.length !== limit) throw Error('O MES retornou uma página incompleta.');
+      }
+      if (rows.length) {
+        const tabela = document.createElement('table');
+        const cabecalho = tabela.createTHead().insertRow();
+        for (const titulo of ['Linhas','Modelos','Turno','Quantidade','Defeitos','FPY']) {
+          const th = document.createElement('th'); th.textContent = titulo; cabecalho.append(th);
+        }
+        const corpo = tabela.createTBody();
+        for (const row of rows) {
+          const tr = corpo.insertRow();
+          for (const key of ['lineId','prodModel','workShift','qty','totalDefectQty','fpy'])
+            tr.insertCell().textContent = String(row[key] ?? '—');
+        }
+        saida.append(tabela);
+      }
+      status.textContent = rows.length ? 'Consulta concluída. Cada linha da tabela corresponde a um resumo retornado pelo MES.' : 'Nenhum resultado para o período.';
+    } catch (err) {
+      status.textContent = err.name === 'TypeError' || err.name === 'TimeoutError'
+        ? 'Falha de conexão. Faça login no A-MES e use o atalho Consultar 3028 no MES na aba do sistema.'
+        : err.message;
+    } finally { controles.forEach(c => c.disabled = false); }
+  };
+}
+function abrirConsultaNoMes(montar) {
+  if (location.origin !== 'http://172.29.185.215' || !location.pathname.startsWith('/asymes/')) {
+    alert('Use o atalho dentro da aba do A-MES.'); return;
+  }
+  const id = 'central-consulta-3028';
+  if (document.getElementById(id)) return;
+  const modal = document.createElement('dialog');
+  modal.id = id;
+  modal.style.cssText = 'max-width:95vw;padding:1.5rem;background:white;color:#122;font:16px system-ui';
+  const fechar = document.createElement('button');
+  fechar.textContent = 'Fechar'; fechar.onclick = () => modal.close();
+  modal.append(fechar); document.body.append(modal);
+  modal.addEventListener('close', () => modal.remove(), {once:true});
+  montar(modal); modal.showModal();
+}
+montarConsulta3028(document.querySelector('#consulta'));
+document.querySelector('#atalhoConsulta').href = 'javascript:' + encodeURIComponent('('+abrirConsultaNoMes.toString()+')('+montarConsulta3028.toString()+')');
+
 function salvarRelatorio() {
   if (location.origin !== 'http://172.29.185.215' || !/^\/asymes(?:\/|$)/.test(location.pathname)) {
     alert('Abra o relatório no A-MES e clique no favorito dentro daquela aba.');
