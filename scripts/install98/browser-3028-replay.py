@@ -109,7 +109,8 @@ def run():
         # Launch in a private lab profile. The application attaches via its normal CDP path.
         profile=Path(directory)/"browser"
         context=pw.chromium.launch_persistent_context(str(profile),executable_path=os.environ.get("CHROME_BIN") or shutil.which("chromium"),
-            headless=True,args=["--remote-debugging-port=0"])
+            headless=True,args=["--remote-debugging-port=0","--disable-background-networking",
+                                "--disable-component-update","--disable-sync"])
         port=(profile/"DevToolsActivePort").read_text().splitlines()[0]
         entry=Path(directory)/"agent.py"
         shutil.copy(args.agent_dir/"agent.py",entry)
@@ -146,6 +147,7 @@ def run():
             *((name,{"LAB-MODEL":25},15,["LAB-MODEL"],10)
               for name in ("native25","native25Revised","truncatedNative25","staleDetail")),
             ("native9",{"LAB-MODEL":9},7,["LAB-MODEL"],4),
+            ("noL1Rate",{"LAB-MODEL":100},88,["LAB-MODEL"],None),
             *((name, primary(60 if name in ("repeatPage","unstablePage","incomplete") else 15),11,[],None)
               for name in ("repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
                            "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage"))
@@ -157,10 +159,12 @@ def run():
         for name,counts,group,summary,units in cases:
             if args.case and args.case != name:
                 continue
-            line="TAN10103" if name=="control" else "TAN10102"
+            line={"control":"TAN10103","noL1Rate":"TAN10101"}.get(name,"TAN10102")
             native25=name in ("native25","native25Revised","truncatedNative25","staleDetail")
             native9=name=="native9"
-            quantity,fpy,check_fpy=(330,96.97,96.97) if native25 else (204,98.04,98.04) if native9 else (1786,95,96)
+            quantity,fpy,check_fpy={
+                "native9":(204,98.04,98.04),"noL1Rate":(84,None,None),
+            }.get(name,(330,96.97,96.97) if native25 else (1786,95,96))
             start,end={
                 "emptySummary15":("2026-11-26T11:00","2026-11-26T12:00"),
                 "emptySummary11":("2026-11-27T13:00","2026-11-27T14:00"),
@@ -218,7 +222,7 @@ def run():
             payload=export_revision(agent.STORE,sid,line)
             assert Counter(row["product_model"] for row in payload["datasets"]["defects"])==counts
             assert payload["summary"]["quantity"]==(quantity if len(summary)==1 else None)
-            if native25 or native9:
+            if native25 or native9 or name=="noL1Rate":
                 assert (payload["summary"]["fpy"],payload["summary"]["check_fpy"])==(fpy,check_fpy)
                 assert payload["summary"]["defect_rows"]==total
                 assert len({row["record_id"] for row in payload["datasets"]["defects"]})==total
@@ -227,6 +231,9 @@ def run():
             if name in ("revised","native25Revised"):
                 for old_id,old in revisions.items():
                     assert export_revision(agent.STORE,old_id,line)==old
+                    if name=="native25Revised" and old["summary"]["period"]==payload["summary"]["period"]:
+                        assert {r["defect_key"] for r in old["datasets"]["defects"]}=={
+                            r["defect_key"] for r in payload["datasets"]["defects"]}
             page.goto("http://fixture.invalid/ui")
             page.evaluate("""async payload=>{
               const {createAmesStore}=await import('/ames/data/store.mjs');
@@ -237,8 +244,10 @@ def run():
             }""",payload)
             page.locator("#dashMesLine").select_option(line)
             assert page.locator("#dashMesRecords .stat-value").inner_text().replace(".","")==str(total)
-            if native25 or native9:
+            if native25 or native9 or name=="noL1Rate":
                 assert page.locator(".mes-metrics .stat").filter(has_text="Quantidade").locator(".stat-value").inner_text()==str(quantity)
+                rate=page.locator(".mes-metrics .stat").filter(has=page.get_by_text("FPY",exact=True))
+                assert rate.locator(".stat-value").inner_text()==("—" if fpy is None else str(fpy).replace(".",",")+"%")
             for model,count in counts.items():
                 page.locator("#dashMesProduct").select_option(model)
                 assert page.locator("#dashMesRecords .stat-value").inner_text().replace(".","")==str(count)

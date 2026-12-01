@@ -49,10 +49,13 @@ class Period(unittest.TestCase):
             dict(detail("B"), defectTime="2026-12-01T00:45:00-03:00", timeZone=0),
             dict(detail("C"), defectTime="2026-12-01T04:00:00Z", timeZone="01"),
         ]
-        self.assertEqual(_checked_capture(capture(details=rows, scope=scope), LINE, scope)["detail"]["records"], rows)
-        stale = dict(detail("D"), defectTime="2026-12-01T01:59:59Z", timeZone="22")
-        with self.assertRaisesRegex(ValueError, "horário da falha"):
-            _checked_capture(capture(details=[stale], scope=scope), LINE, scope)
+        grid = _checked_capture(capture(details=rows, scope=scope), LINE, scope)["detail"]
+        self.assertEqual(grid["records"], rows)
+        self.assertEqual(grid["time_evidence"], {"corroborated": 3, "unconfirmed": 0})
+        for stamp, hour in (("2026-12-01T01:59:59Z", "22"), ("2026-12-01T04:00:00.001Z", "01")):
+            stale = dict(detail("D"), defectTime=stamp, timeZone=hour)
+            with self.subTest(stamp=stamp), self.assertRaisesRegex(ValueError, "horário da falha"):
+                _checked_capture(capture(details=[stale], scope=scope), LINE, scope)
 
     def test_no_repair_receive_or_ambiguous_time_used_as_defect_scope_proof(self):
         alternative = dict(repairTime="2026-11-28T14:00:00Z", defectReceiveTime="2026-11-29T14:00:00Z")
@@ -63,7 +66,10 @@ class Period(unittest.TestCase):
                          {"defectTime": "2026-11-26T14:31:00Z", "timeZone": "11"}):
             row = dict(detail("A"), **alternative, **evidence)
             with self.subTest(evidence=evidence):
-                self.assertEqual(_checked_capture(capture(details=[row]), LINE, SCOPE)["detail"]["records"], [row])
+                grid = _checked_capture(capture(details=[row]), LINE, SCOPE)["detail"]
+                self.assertEqual(grid["records"], [row])
+                expected = int(evidence.get("defectTime") == "2026-11-26T14:31:00Z")
+                self.assertEqual(grid["time_evidence"], {"corroborated": expected, "unconfirmed": 1-expected})
 
     def test_no_summary_and_native_totals_may_differ_in_either_direction(self):
         rows = [detail("A"), detail("A"), detail("B","M2")]

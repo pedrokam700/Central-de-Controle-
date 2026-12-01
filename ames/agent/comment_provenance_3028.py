@@ -1,6 +1,10 @@
 """Read and verify each native 3028 grid at the requested line and period."""
 from collections import Counter
+from datetime import datetime
 import json
+from zoneinfo import ZoneInfo
+
+from operational_calendar import DEFAULT_TIMEZONE
 
 
 def preserve_3028_comment(record):
@@ -251,9 +255,30 @@ def _grouped_codes(rows):
     return codes
 
 
+def _corroborated_defect_time(row, timezone):
+    value = row.get("defectTime")
+    if not isinstance(value, str):
+        return None
+    try:
+        instant = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if instant.utcoffset() is None:
+        return None
+    local = instant.astimezone(timezone)
+    # Native Time Zone is the hour bucket, not an offset. Require agreement
+    # with it before rejecting a row on the basis of the exported timestamp.
+    if str(row.get("timeZone")).strip() in (str(local.hour), f"{local.hour:02d}"):
+        return local.replace(tzinfo=None)
+    return None
+
+
 def _checked_capture(capture, line, requested):
     if capture["lineId"] != line:
         raise ValueError("grade devolvida para outra linha")
+    start = datetime.strptime(requested["dateFrom"] + requested["startTimeZone"], "%Y%m%d%H")
+    end = datetime.strptime(requested["dateTo"] + requested["endTimeZone"], "%Y%m%d%H")
+    timezone = ZoneInfo(DEFAULT_TIMEZONE)
     grids = {}
     for name in ("summary","classification","grouped","detail"):
         if name not in capture["first"] or name not in capture["recheck"] or name not in capture["filters"]:
@@ -265,19 +290,29 @@ def _checked_capture(capture, line, requested):
             raise ValueError(f"{name}: escopo integral da linha e período não confirmado")
         grid = _verified_grid(name, result, capture["recheck"][name])
         columns = capture["scope_columns"].get(name, {})
+        corroborated = 0
         for i, row in enumerate(grid["records"], 1):
             found = _field(row, columns.get("line"), ("lineIdNew","lineId"))
             if (found and found.casefold() != line.casefold()) or (name == "detail" and not found):
                 raise ValueError(f"{name}: linha da ocorrência {i} não corresponde à consulta")
-            if name == "detail" and not str(row.get("lotId") or "").strip():
-                raise ValueError(f"detalhe: ocorrência {i} sem identificador de PCBA")
+            if name == "detail":
+                if not str(row.get("lotId") or "").strip():
+                    raise ValueError(f"detalhe: ocorrência {i} sem identificador de PCBA")
+                instant = _corroborated_defect_time(row, timezone)
+                if instant is not None:
+                    # Exact native endpoint inclusion is not established.
+                    # Accept equality and reject only an explicit contradiction.
+                    if not start <= instant <= end:
+                        raise ValueError(f"detalhe: horário da falha da ocorrência {i} fora da janela nativa")
+                    corroborated += 1
+        if name == "detail":
+            grid["time_evidence"] = dict(corroborated=corroborated, unconfirmed=grid["total"]-corroborated)
         grids[name] = grid
     return dict(lineId=line, baseParams=capture["baseParams"], filters=capture["filters"],
                 scope_columns=capture["scope_columns"], **grids)
 
 
 def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
-    from datetime import datetime
     from playwright.sync_api import Error as BrowserError, sync_playwright
     import ames_3028_live as source
 
@@ -326,6 +361,7 @@ def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
             captures.append(captured)
             validations.append(dict(line=line, native_grouped_total=group_count, grouped_total=group_count,
                 native_detail_occurrences=len(details), detail_occurrences=len(details), summary_defective_units=units,
+                detail_time_evidence=captured["detail"]["time_evidence"],
                 unique_pcbas=len({r["pcba_sn"] for r in details}),
                 extra_defect_occurrences=len(details)-units if units is not None and units <= len(details) else None,
                 grouped_matches_detail=group_count == len(details),

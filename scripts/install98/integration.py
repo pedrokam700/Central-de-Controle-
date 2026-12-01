@@ -136,6 +136,14 @@ def main():
  gui=json.loads(run([py,'-B','-c',"import json,pyautogui,mouseinfo,pygetwindow,pyrect,pytweening,pymsgbox; from PIL import ImageGrab; im=ImageGrab.grab(); print(json.dumps({'screen':list(pyautogui.size()),'capture':list(im.size),'backend':pyautogui.platformModule.__name__}))"]))
  assert gui['screen'][0]>0 and gui['capture'][0]>0 and gui['backend']=='pyautogui._pyautogui_win'
  record('genuine_windows_GUI_dependencies','PASS',**gui)
+ replay_env=dict(os.environ,CHROME_BIN=r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+                 PYTHONIOENCODING='utf-8')
+ replay=run([py,'-B',ROOT/'scripts/install98/browser-3028-replay.py',LAB/'B/ames-agent',
+             LAB/'B/frontend/Central-de-Controle-/ames'],env=replay_env,timeout=180)
+ assert all(line in replay for line in (
+  'native25 25 15 line_period_native_grids','native9 9 7 line_period_native_grids',
+  'staleDetail rejected before publication','truncatedNative25 rejected before publication'))
+ record('native_3028_replay_on_extracted_candidate','PASS',checks=len(replay.splitlines()))
  A=LAB/'A';B=LAB/'B';data=A/'ames-agent/data';data.mkdir()
  fixture=runpy.run_path(str(ROOT/'scripts/fixtures/p02_installation.py'));fixture['database'](data/'ames_local.sqlite3')
  # P02 deliberately has no operational periods. Define this INSTALLATION fixture

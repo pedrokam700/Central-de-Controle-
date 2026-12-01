@@ -248,6 +248,42 @@ test('completed previous-day 3028 locally collected revision replaces pinned old
  assert.equal(s.read(line).snapshot.snapshot_id,'37','older shared history remains accessible on request');
  ctl.clear();
 });
+test('a partial 3028 job reads saved lines by receipt and never mixes a shared snapshot with the local one',async()=>{
+ const local1=snapshot('26','2026-10-16','previous_day'),local3=snapshot('27','2026-10-16','previous_day');
+ for(const p of [local1,local3])p.summary.period.end_at='2026-10-17T07:00';
+ Object.assign(local1.summary,{quantity:84,fpy:null,defect_rows:100});
+ local3.line_id=local3.summary.line='TAN10103';
+ Object.assign(local3.summary,{quantity:1370,fpy:99.71,defect_rows:4});
+ const shared={...local1,source_id:'shared-lab',summary:{...local1.summary,quantity:87}};
+ const s=createAmesStore({now:()=>now.getTime()});
+ s.setLocalConnected(true);
+ s.updateAgent({status:'connected',capabilities:{source_id:local1.source_id}});
+ let local1Indexed=true;
+ const ctl=createReadingPeriodController(s,{
+   list:async l=>[shared,local3,...(local1Indexed?[local1]:[])].filter(p=>p.line_id===l)
+     .map(p=>({...entry(p),history_source:p===shared?'shared':'local'})),
+   open:async e=>e.source_id===shared.source_id?shared:e.line_id===line?local1:local3,
+ },{retryWait:async()=>{}});
+ await ctl.select('previous');
+ await ctl.chooseSource(line,shared.source_id);
+ assert.equal(s.read(line).source,'remote');
+ const collectionReceipt={snapshot_ids:{[line]:'26',TAN10103:'27'},
+   period_start:'2026-10-16T07:00',period_end:'2026-10-17T07:00'};
+ await ctl.select('previous',{collectionReceipt});
+ assert.equal(s.read(line).source,'local');
+ assert.equal(s.read(line).snapshot.summary.quantity,84);
+ assert.equal(s.read(line).snapshot.summary.defect_count,100);
+ assert.equal(s.read(line).snapshot.summary.fpy,null);
+ assert.equal(s.read('TAN10102').snapshot,null);
+ assert.equal(s.read('TAN10103').snapshot.summary.fpy,99.71);
+ assert.deepEqual(s.agent().period_read.exact_lines,[line,'TAN10103']);
+ local1Indexed=false;
+ await ctl.select('previous',{collectionReceipt});
+ assert.equal(s.read(line).snapshot,null);
+ assert.equal(s.read('TAN10103').source,'local');
+ assert.equal(s.agent().period_read.status,'partial');
+ ctl.clear();
+});
 
 test('completed 3028 waits briefly for its exact LOCAL history row before honoring the collection receipt',async()=>{
  const s=createAmesStore({now:()=>now.getTime()}),localOld=snapshot('36','2026-10-16','previous_day');

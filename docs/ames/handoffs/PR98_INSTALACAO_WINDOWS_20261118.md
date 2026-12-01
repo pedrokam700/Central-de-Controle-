@@ -4,6 +4,21 @@
 
 Comece pela [Issue #99](https://github.com/pedrokam700/Central-de-Controle-/issues/99), leia o `AGENTS.md` da branch `work/ames-windows-installation-20261118` e confira o [HEAD da PR #98](https://github.com/pedrokam700/Central-de-Controle-/pull/98) ao vivo. A base da PR na transferência era `52efc38182401e708dd9f80c6c57a27e7b8726ab` (PR #97). A continuidade parte dessa branch e dos commits preservados. A main antiga 0.5.39 pertence a outra etapa da linhagem. O histórico técnico anterior continua na segunda parte deste arquivo.
 
+## Revisão dirigida das evidências de 01/12
+
+| Janela nativa, hora de São Paulo | Quantity | Unidades defeituosas | FPY e Check FPY | Agrupamento | Detalhe |
+|---|---:|---:|---:|---:|---|
+| L2, 30/11, 14h–15h | 330 | 10 | 96,97% | 15, dos quais 5 em XF002 | 25 anunciados. Dois exports repetiram a primeira página de 20, com 14 linhas distintas pelos campos exportados e três conjuntos triplicados. O conteúdo dos cinco registros da segunda página permanece desconhecido. |
+| L2, 30/11, 11h–12h | 204 | 4 | 98,04% | 7, dos quais 3 em XF002 | 9 exportados, sete distintos e um conjunto triplicado. |
+
+O coletor reportado no posto, 638819e, recusou uma fatia cujo agrupamento divergia do detalhe e cuja seleção de resumo não confirmou a população. A leitura integral introduzida em fcf7a73 elimina essa dependência. Em Chromium sintético, a base fcf7a73 já aceitou 20+5, 15 agrupados e os triplicados legítimos. A fixture confere quantidade e taxas do resumo, agrupamento, detalhes, PCBAs distintas, chaves das ocorrências no SQLite, revisão imutável após retificação e filtro da interface. Somente dados sintéticos integram os testes. [Evidência física minimizada](https://github.com/pedrokam700/Central-de-Controle-/issues/99#issuecomment-7313870602)
+
+O [RED 5ca25dd8](https://github.com/pedrokam700/Central-de-Controle-/commit/5ca25dd8b567e72cea0c57bd5c0f09b615b0d075) comprova uma falha separada. Duas leituras iguais com parâmetros, linha, modelo e paginação corretos aceitavam uma ocorrência da mesma linha com horário comprovadamente do dia anterior. A nova verificação em `_checked_capture` usa a janela nativa em horas e confronta `Defect Time` com `Time Zone` após conversão para America/Sao_Paulo. Se houver contradição, a linha não produz snapshot e segue o fluxo de recuperação parcial. Horários ausentes, sem offset, inválidos ou internamente discordantes ficam com comprovação temporal pendente. Hora de recebimento, hora de reparo e igualdade exata com o limite final não motivam rejeição. Os testes cobrem meia-noite, arredondamento nativo, segunda página truncada, página repetida, outra linha e divergência entre leituras. O replay roda também sobre o ZIP extraído no Windows LAB. [Registro do RED](https://github.com/pedrokam700/Central-de-Controle-/issues/99#issuecomment-7315597336)
+
+O resumo nativo anexado da L3 coincide com 1370 unidades, quatro defeituosas e 99,71%. Os anexos não vinculam esse resumo ao snapshot 27. Para a L1, não há resumo correspondente a 84 unidades nem recibo/revisão que identifique a origem, janela e cobertura das 100 ocorrências. O export canônico usa o FPY fornecido quando há uma única linha de métricas aplicável e mantém o número de ocorrências separado. A regressão sintética preserva 84, 100 e FPY indisponível. Ela também comprova que um recibo local de L1/L3 abre os snapshots locais exatos, deixa a L2 pendente sem revisão válida e sinaliza a falta da revisão local sem substituí-la pela compartilhada de mesmo número. Não há causa comprovada para o que a tela da L1 apresentou no posto.
+
+A próxima etapa operacional é a conferência assistida do pacote qualificado em pasta nova e curta pelo `00_CONFERIR_ATUALIZACAO.bat`. Após identificação da instalação e aprovação do backup C0, confirmar a troca antes de executar `01_TROCAR.bat`. No piloto autorizado, comparar o recibo por linha com origem, período, snapshot, revisão e contagens da L2, mantendo as revisões de L1/L3. Um recibo minimizado da L1 com os mesmos campos e disponibilidade de FPY é suficiente para continuar a investigação se a divergência persistir. A homologação física permanece **PENDENTE**. A Issue #99 registra o SHA qualificado, a CI e o download aplicável.
+
 ## Estado na transferência
 
 | Estado | Versão e evidência |
