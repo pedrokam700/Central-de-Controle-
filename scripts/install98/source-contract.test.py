@@ -10,10 +10,11 @@ class Source(unittest.TestCase):
   changed=git('diff','--name-only',BASE,'HEAD').splitlines()
   # Exact reviewed deltas for owned Home/OPC tabs and session-failure recovery.
   navigation_files = {
+   'ames/console-i18n.mjs': '676f0c7939b0b20efa7acd782891d5421eaf647c05df20276b1726fe2ff1415a',
    'ames/agent/agent_3012_patch.py': '70ba86a2a3fb1ef51e891d7b9351e407013a61e49aaa5bcf4587d63acbbd2758',
    'ames/agent/agent_entry.py': '2f4236e016701c3fd0e219b7ad116392bad6afafd17f7fbdf1a957148c722ba1',
    'ames/agent/engine_bridge.py': '73b9ea5767b37cb000c86cf42d298a76e0f7350c4de6c59e29b817bb099d2ed6',
-   'ames/console-sn-material-investigation.mjs': '4a2df84e1e2b085403213d5ce838a294835391bc9c5e473761c44414239e541c',
+   'ames/console-sn-material-investigation.mjs': '9dd685b4c7ce525133fb1830c28a05b20dea056de935ad7396ecdfef2d30dc3a',
    'ames/factory-engine/ames/tela_2114.py': 'a72f8370c38e72c31541f40de68df1b9bdb8b98be491b4ba8fdada14bd699e78',
    'ames/factory-engine/ames/tela_3074.py': '4f4ae5d1b1dbbbe208a7d34183a9585adad7fb5096cbe32c4ac0d3ef1490556b',
    'ames/factory-engine/core/temporal_3074.py': 'abeefbaad2d81cd56a76bbdb8107816236c065b27226a0b1a194bd06275326cd',
@@ -30,7 +31,7 @@ class Source(unittest.TestCase):
    'ames/agent/store.py': 'df74d6af848f70231fbb0f36051e21931a7b1648c402f9648e2c926fc425d929',
    'ames/agent/comment_provenance_3028.py': '84db4715bc8736f988b87a91ccca911c84ab61cbd4ffd03106de6511a47c090e',
    'ames/agent-client.mjs': '74021239dece97d015e789ebad3a6bb8732b58775a0da0f265b7d02f4914018d',
-   'ames/console-view.mjs': '7718246d3673a0ba4c4a4f44f069f76aed453a13daeb7bb1859e75c0a5de3ba2',
+   'ames/console-view.mjs': '4729a628a5dcb197994b48e502f5719f1d30b8da6fa1bca1575852772cc9e7dd',
    'ames/agent/ames_3012_live.py': '7b2e1cfb1905bb1d8b07a8fcabb70a5092e068c0711e8f0e322b8c71ccc4fdb3',
    'ames/agent/ames_3012_strategy.py': 'fbc70efbfc3fc8656d49052882c6d4a77768289fd5926c97ea084871f368e287',
    'ames/factory-engine/ames/navigation.py': '74d3d4249029099d75edbe1c3cbcae438e21952fb9d7e41de71a9b36f49f64fb',

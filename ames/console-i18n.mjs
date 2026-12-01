@@ -6,6 +6,13 @@ Monitoramento|Monitoring
 Monitoramento A-MES|A-MES monitoring
 Falhas|Failures
 Consulta por SN|SN lookup
+Consulta de PCBA|PCBA lookup
+Modalidade de consulta por SN|Serial lookup mode
+Histórico do componente|Component history
+SN do componente|Component SN
+Consultar a 3012 se faltarem dados de reparo|Query 3012 for missing repair details
+Retomar pendências|Resume pending work
+Conecte um agente com Histórico do componente.|Connect an agent with Component history.
 Rastreabilidade|Traceability
 Dashboards de reuso|Reuse dashboards
 Processo / 3022 & AT|Process / 3022 & AT

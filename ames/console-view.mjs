@@ -163,13 +163,11 @@ export function createConsoleView(root, store, { locale, onChange = () => {}, tr
     else if(id==='top3'){pane.innerHTML='<section data-top3-main></section><section data-top3-shift></section><section data-top3-analytics data-no-i18n></section><section data-top3-trend></section>';const primary=createDailyFailureSummary(pane.querySelector('[data-top3-main]'),store),shiftSummary=createShiftSummaryView(pane.querySelector('[data-top3-shift]'),store,{onEvidence:value=>evidenceDrawer?.open(value)}),analytics=createDailyFailureAnalytics(pane.querySelector('[data-top3-analytics]'),store),trend=createTrendAddon(pane.querySelector('[data-top3-trend]'),store,client),base={render(){primary.render();shiftSummary.render();analytics.render();trend.render();},clear(){primary.clear?.();shiftSummary.clear?.();analytics.clear?.();trend.clear?.();pane.replaceChildren();}};view=withAgentRefresh(withHistoricalTrends(base,pane,store,history),pane,store,client,{label:'Atualizar'});}
     else if(id==='failures'){pane.innerHTML='<section data-failures-main></section><section data-failures-process></section>';const failureRoot=pane.querySelector('[data-failures-main]'),primary=withFailureOccurrenceEvidence(createFailuresParityView(failureRoot,store,client),failureRoot,store),process=createFailureProcessAddon(pane.querySelector('[data-failures-process]'),store,failureRoot);view={render(){primary.render();process.render();},clear(){primary.clear?.();process.clear?.();pane.replaceChildren();}};}
     else if(id==='sn'){
-      const en=document.documentElement.lang.startsWith('en');
-      pane.innerHTML='<div class="mes-pagination" role="group" data-no-i18n aria-label="'+
-        (en?'Serial lookup mode':'Modalidade de consulta por SN')+'">'+
+      pane.innerHTML='<div class="mes-pagination" role="group" aria-label="Modalidade de consulta por SN">'+
         '<button type="button" class="button secondary" aria-pressed="true" data-sn-mode="pcba">'+
-        (en?'PCBA lookup':'Consulta de PCBA')+'</button>'+
+        'Consulta de PCBA</button>'+
         '<button type="button" class="button secondary" aria-pressed="false" data-sn-mode="component">'+
-        (en?'Component history':'Histórico do componente')+'</button></div>'+
+        'Histórico do componente</button></div>'+
         '<section data-sn-live></section><section data-sn-component hidden></section><section data-sn-saved></section>';
       const snRoot=pane.querySelector('[data-sn-live]'),componentRoot=pane.querySelector('[data-sn-component]');
       const current=withOfflineSnNavigation(withOfflineSnLookup(withProcessCapability(withSnLiveContext(withFastlaneSnEnhancements(createSnConsoleView(snRoot,store,client),snRoot,store),snRoot,store),snRoot,store,'sn'),snRoot,store),snRoot);

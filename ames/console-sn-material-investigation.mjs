@@ -136,14 +136,13 @@ export function renderComponentHistory(result, locale='pt-BR', page=0){
 
 export function createComponentHistoryView(root,store,client){
   const label=(pt,en)=>t(root.ownerDocument.documentElement.lang,pt,en);
-  root.innerHTML='<form class="ames-console-form ames-sn-search" data-no-i18n><div class="ames-sn-grid ames-sn-grid-direct"><label class="ames-sn-input">'+
-    label('SN do componente','Component SN')+'<input name="component_sn" maxlength="128" autocomplete="off" required></label>'+
-    '<button class="button primary" type="submit">'+label('Consultar histórico','Query history')+'</button></div>'+
-    '<label class="mes-opt-in"><input type="checkbox" name="include_3012"> '+label('Consultar a 3012 se faltarem dados de reparo',
-      'Query 3012 for missing repair details')+'</label></form>'+
+  root.innerHTML='<form class="ames-console-form ames-sn-search"><div class="ames-sn-grid ames-sn-grid-direct"><label class="ames-sn-input">'+
+    'SN do componente<input name="component_sn" maxlength="128" autocomplete="off" required></label>'+
+    '<button class="button primary" type="submit">Consultar histórico</button></div>'+
+    '<label class="mes-opt-in"><input type="checkbox" name="include_3012"> Consultar a 3012 se faltarem dados de reparo</label></form>'+
     '<div class="mes-job-strip" role="status" data-component-status></div>'+
     '<div class="mes-pagination"><button class="button secondary" type="button" data-component-resume hidden>'+
-    label('Retomar pendências','Resume pending work')+'</button></div><div data-component-result data-no-i18n></div>';
+    'Retomar pendências</button></div><div data-component-result data-no-i18n></div>';
   const form=root.querySelector('form'),resume=root.querySelector('[data-component-resume]');
   const input=form.elements.component_sn,results=root.querySelector('[data-component-result]');
   const status=root.querySelector('[data-component-status]');
@@ -163,8 +162,10 @@ export function createComponentHistoryView(root,store,client){
     form.querySelector('button').disabled=!capable||busy||submitting;
     resume.disabled=!capable||busy||submitting;
     resume.hidden=!component||!job.result.resumable||busy;
-    status.textContent=error||(!capable?label('Conecte um agente com Histórico do componente.',
-      'Connect an agent with Component history.'):component||job?.scope?.lookup_mode==='component'?job.message||'':'');
+    status.textContent=error||(!capable?'Conecte um agente com Histórico do componente.':(
+      component||job?.scope?.lookup_mode==='component')?(
+        busy?label('Consulta em andamento','Query in progress'):
+          job.error?label('Consulta interrompida','Query interrupted'): ''):'');
     if(!component){result=null;results.replaceChildren();return;}
     if(job.id!==jobId){jobId=job.id;page=0;}
     result=job.result;
