@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Central de Trabalho · Resumo 3028",
+  "version": "1.0.0",
+  "description": "Exibe o resumo da API 3028 no Monitoramento da Central usando a sessão local do A-MES.",
+  "host_permissions": ["http://172.29.185.215/*"],
+  "background": {"service_worker": "posto.js"},
+  "content_scripts": [
+    {"matches":["https://pedrokam700.github.io/Central-de-Controle-/*"],"js":["monitor.js"]},
+    {"matches":["http://172.29.185.215/asymes/*"],"js":["mes.js"]}
+  ]
+}
