@@ -51,6 +51,8 @@ def sources(ref):
   front.update('vendor/browser/'+entry['path'] for entry in inputs['files']);front.add('vendor/browser/manifest.json')
  for p in sorted(front):
   transform=p in ('index.html','app.js','sw.js','vendor/browser/manifest.json') or (p.endswith(('.js','.mjs')) and b'https://www.gstatic.com/firebasejs/10.8.0/' in read_git(ref,p))
+  if p=='ames/console-monitor-runtime.mjs':
+   transform=b"const WITNESS_SHA='__CENTRAL_FRONTEND_SHA__';" in read_git(ref,p)
   add('frontend/Central-de-Controle-/'+p,p,transform)
  for p in ('frontend/index.html','frontend/release-build.json','LOCAL_BUNDLE_MANIFEST.json','CANDIDATE_MANIFEST.json','LEIA_PRIMEIRO.txt'):add(p,None)
  for p in paths:

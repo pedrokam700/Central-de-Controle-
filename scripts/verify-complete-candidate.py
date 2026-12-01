@@ -155,7 +155,12 @@ def verify(archive,expected_sha,extract_to=None):
     require(obj(data[front+'vendor/browser/manifest.json'])=={**inputs,'files':expected_browser},'Browser manifest provenance mismatch')
     for name,origin in model['current'].items():
         if origin and name in model['cd'] and name.endswith(('.js','.mjs')) and name not in (front+'app.js',front+'sw.js'):
-            require(data[name]==local_dependencies(source(origin)),'Transformed module mismatch: '+name)
+            expected=local_dependencies(source(origin))
+            if origin=='ames/console-monitor-runtime.mjs':
+                marker=b"const WITNESS_SHA='__CENTRAL_FRONTEND_SHA__';"
+                require(expected.count(marker)==1,'Frontend SHA witness source mismatch')
+                expected=expected.replace(marker,b'const WITNESS_SHA='+json.dumps(expected_sha).encode()+b';',1)
+            require(data[name]==expected,'Transformed module mismatch: '+name)
     root_entry=re.search(r'function rootEntry\(\)\{\s*return `([^`]+)`;',static)[1].replace('\\n','\n')
     require(data['frontend/index.html']==root_entry.encode(),'Root entry mismatch')
     release=obj(data['frontend/release-build.json'])
