@@ -107,7 +107,8 @@ class Tela3074:
                   grid_disappeared:!g};
         }""", {"id": grid_id, "action": action, "token": token})
 
-    def _collect_remaining_pages(self, frame, grid, sn, remaining_s):
+    @staticmethod
+    def _collect_remaining_pages(frame, grid, sn, remaining_s, *, input_name="sn", row_key=None):
         """Bounded ExtJS paging of the SAME confirmed View/query/store.
 
         Unsupported/ambiguous paging leaves observed rows intact and partial.
@@ -132,7 +133,12 @@ class Tela3074:
               const extra=s.getProxy && s.getProxy()?.extraParams || {};
               const last=s.lastOptions?.params || {};
               const params={...extra,...last};
-              if(normal(params.sn)!==args.sn)return finish('query_parameters_unconfirmed');
+              const hasQuery=value=>{
+                const keys=args.row_key?['snImei','sn','lotId']:['sn'];
+                const declared=keys.filter(k=>value&&value[k]!=null&&String(value[k]).trim());
+                return declared.length>0&&declared.every(k=>normal(value[k])===args.sn);
+              };
+              if(!hasQuery(params))return finish('query_parameters_unconfirmed');
               // ExtJS loadPage supplies these from the requested page number.
               for(const key of ['page','start','limit'])delete params[key];
               const queryKey=value=>JSON.stringify(Object.keys(value).filter(k=>!['page','start','limit'].includes(k)).sort().map(k=>[k,value[k]]));
@@ -146,10 +152,11 @@ class Tela3074:
               const valid=()=>{
                 const current=Ext.getCmp(args.id);
                 if(current!==g||g.getStore()!==s||g.isVisible&&!g.isVisible(true))return 'store_changed';
-                const input=document.querySelector('input[name="sn"]');
-                if(!input||normal(input.value)!==args.sn)return 'query_changed';
+                const inputs=args.row_key?Array.from(document.getElementsByName(args.input_name))
+                  .filter(input=>input.getClientRects().length>0):[document.querySelector('input[name="sn"]')];
+                if(inputs.length!==1||!inputs[0]||normal(inputs[0].value)!==args.sn)return 'query_changed';
                 const latest={...(s.getProxy && s.getProxy()?.extraParams||{}),...(s.lastOptions?.params||{})};
-                if(normal(latest.sn)!==args.sn||queryKey(latest)!==confirmedQuery)return 'query_changed';
+                if(!hasQuery(latest)||queryKey(latest)!==confirmedQuery)return 'query_changed';
                 if(Number(s.getTotalCount())!==total)return 'total_changed';
                 if(JSON.stringify(columns().map(c=>c.dataIndex||''))!==JSON.stringify(columnIds))return 'columns_changed';
                 return null;
@@ -171,10 +178,11 @@ class Tela3074:
                     // store advanced to the requested page and the original
                     // query, total, grid and columns are still unchanged.
                     const declaredPage=operation?.page??operation?.params?.page;
-                    const declaredSn=operation?.params?.sn;
+                    const declaredQuery=operation?.params||{};
+                    const keys=args.row_key?['snImei','sn','lotId']:['sn'];
                     if(Number(s.currentPage)!==page||
                        declaredPage!=null&&Number(declaredPage)!==page||
-                       declaredSn!=null&&normal(declaredSn)!==args.sn)
+                       keys.some(k=>declaredQuery[k]!=null&&normal(declaredQuery[k])!==args.sn))
                       return done({error:'page_identity_unconfirmed'});
                     const why=valid();if(why)return done({error:why});
                     const next=(records||[]).map(record=>{
@@ -187,6 +195,8 @@ class Tela3074:
                 if(reply.error)return finish(reply.error);
                 const next=reply.rows;
                 if(next.length!==Math.min(size,total-(page-1)*size))return finish('page_count_mismatch');
+                if(args.row_key&&next.some(row=>normal(row[args.row_key])!==args.sn))
+                  return finish('foreign_board_on_page');
                 const signature=JSON.stringify(next);
                 if(signatures.has(signature))return finish('repeated_page');
                 signatures.add(signature);rows.push(...next);completed.push(page);
@@ -195,7 +205,8 @@ class Tela3074:
               meta.status='complete';return finish(null);
             }""", {"id": grid.get("grid_id"), "headers": grid["headers"],
                       "rows": grid["rows"], "total": grid.get("store_total_count"),
-                      "sn": sn, "remaining_ms": max(0, int(remaining_s * 1000))})
+                      "sn": sn, "remaining_ms": max(0, int(remaining_s * 1000)),
+                      "input_name": input_name, "row_key": row_key})
             combined = {**grid, "rows": result["rows"], "pagination": result["pagination"]}
             combined["coverage"] = classify_3074_page(combined)
             return combined

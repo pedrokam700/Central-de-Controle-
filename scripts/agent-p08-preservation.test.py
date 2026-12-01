@@ -8,6 +8,16 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='48112ea9e408f5dce7fe85f951616b06ed4020e0';BRANCH='work/ames-p08-generation-reconciliation-20261118'
 ALLOWED={
+ # Exact component mode scope, pinned by the installation source contract.
+ 'ames/agent/agent_3012_patch.py',
+ 'ames/agent/agent_entry.py',
+ 'ames/agent/engine_bridge.py',
+ 'ames/console-sn-material-investigation.mjs',
+ 'ames/factory-engine/ames/tela_2114.py',
+ 'ames/factory-engine/ames/tela_3074.py',
+ 'ames/factory-engine/core/temporal_3074.py',
+ 'scripts/agent-component-history.test.py',
+ 'scripts/install98/browser-component-history.py',
  'ames/agent/store.py',
  'scripts/agent-canonical.test.py',
  'ames/agent-client.mjs',

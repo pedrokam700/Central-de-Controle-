@@ -4,6 +4,16 @@
 
 Comece pela [Issue #99](https://github.com/pedrokam700/Central-de-Controle-/issues/99), leia o `AGENTS.md` da branch `work/ames-windows-installation-20261118` e confira o [HEAD da PR #98](https://github.com/pedrokam700/Central-de-Controle-/pull/98) ao vivo. A base da PR na transferência era `52efc38182401e708dd9f80c6c57a27e7b8726ab` (PR #97). A continuidade parte dessa branch e dos commits preservados. A main antiga 0.5.39 pertence a outra etapa da linhagem. O histórico técnico anterior continua na segunda parte deste arquivo.
 
+## Histórico do componente na Consulta por SN
+
+A implementação parte da candidata 3028 `217f9aad37276697ec9afdc08573d2867acbfadd`, mantida como referência independente. A aba **Histórico do componente** envia o SN exato ao mesmo endpoint autenticado da Consulta por SN. Reutiliza o leitor 3074 e os intervalos físicos existentes. O agente consulta as PCBAs confirmadas na 2114 sem entrar na composição de cada placa. A consulta padrão de PCBA mantém seu fluxo.
+
+Cada resposta 2114 confirmada é gravada no job local antes da próxima placa. Repetir o mesmo SN após uma interrupção ou usar **Retomar pendências** recupera só placas e fontes ainda pendentes. Preserva os ciclos de retorno à mesma PCBA, incluindo as ocorrências antes, durante e após a montagem e as de horário indeterminado. Recorrência exige o mesmo modo de falha em placas distintas, dentro de vínculos comprovados. O vínculo temporal preserva a hipótese de causa em aberto. Uma leitura 2114 vazia comprovada aparece separada de grade parcial ou indisponível.
+
+O modo usa o posto retornado pela 2114. Só a opção de complementar reparos pode acionar 3012 ao vivo e apenas para PCBAs vinculadas com ocorrências identificáveis sem detalhe local suficiente. A 3022 permanece disponível na consulta padrão da PCBA. Os detalhes 3012 são candidatos por PCBA, código e instante exato, rejeitam horários empatados entre ocorrências e ficam em linhas próprias. O botão de recuperação não aciona nova leitura para placas concluídas. As proteções nativas de paginação da 3074 e da 2114 podem retornar cobertura parcial quando o escopo das páginas não puder ser confirmado.
+
+As regressões usam SQLite descartável e 31 PCBAs com 32 ciclos. Cobrem interrupção após gravação, recuperação seletiva, página estrangeira, ausência confirmada, conflitos de vínculo, recorrência e renderização além da placa 25. A nova funcionalidade permanece pendente de teste real no posto. A Issue #99 registra o SHA e a qualificação aplicável.
+
 ## Revisão dirigida das evidências de 01/12
 
 | Janela nativa, hora de São Paulo | Quantity | Unidades defeituosas | FPY e Check FPY | Agrupamento | Detalhe |

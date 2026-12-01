@@ -61,3 +61,120 @@ export function renderMaterialSnInvestigation(result={},locale='pt-BR'){
     '<p class="mes-context">3022 · '+processRows.length+' '+t(locale,'passagens retornadas (contexto de processo, não associação automática à falha).',
       'returned process passages (process context, not automatic failure attribution).')+'</p></section>';
 }
+
+export const COMPONENT_CYCLES_PER_PAGE=10;
+
+export function renderComponentHistory(result, locale='pt-BR', page=0){
+  const label=(pt,en)=>t(locale,pt,en);
+  const model=result?.material_investigation,p=result?.component_progress||{};
+  const progress=p.identified==null
+    ?label('3074 · vínculos ainda não confirmados','3074 · links not yet confirmed')
+    :label('2114 · PCBAs confirmadas','2114 · boards confirmed')+' '+p.completed+'/'+p.identified+
+      (p.discovery==='partial'?' · '+label('3074 parcial','Partial 3074'):'');
+  if(p.discovery==='different_target')return '<p class="notice warn">'+
+    label('A 3074 não confirmou o SN como componente. Confira o SN ou use a consulta de PCBA.',
+      '3074 did not confirm this is a component. Check the SN or use the PCBA lookup.')+'</p>';
+  if(!model)return '<p class="mes-context" role="status">'+esc(progress)+'</p>';
+  const cut=model.observed_cycles.slice(page*COMPONENT_CYCLES_PER_PAGE,(page+1)*COMPONENT_CYCLES_PER_PAGE);
+  const current=model.current_binding==='bound'?model.active_pcba:model.current_binding==='unbound'
+    ?label('Desvinculado','Unbound'):label('Indeterminado','Undetermined');
+  const stats=[
+    [label('Identificação do componente','Component identity'),model.material_type],
+    [label('Utilizações identificadas','Identified uses'),model.known_use_count],
+    [label('PCBAs distintas','Distinct boards'),p.identified],
+    [label('Falhas durante o vínculo','Failures during binding'),model.during_count],
+    [label('Modos recorrentes comprovados','Proven recurring modes'),model.recurrences.length||(
+       model.coverage==='complete'&&!model.unknown_count?0:null)],
+    [label('Vínculo atual','Current binding'),current],
+  ];
+  const relation={before:label('Antes da montagem','Before binding'),during:label('Durante vínculo comprovado','During proven binding'),
+                  after:label('Após remoção','After removal'),unknown:label('Indeterminada','Undetermined')};
+  const columns=[label('Falha registrada','Failure recorded'),label('Modo de falha','Failure mode'),label('Posto','Station'),
+                 label('Técnico · 3012','Technician · 3012'),label('Comentário · 3012','Comment · 3012'),
+                 label('Associação temporal','Temporal association')];
+  const cycles=cut.map(cycle=>{
+    const coverage={
+      unavailable:label('Histórico 2114 indisponível','2114 history unavailable'),
+      partial:label('Histórico 2114 parcial','Partial 2114 history'),
+      pending:label('Histórico 2114 pendente','2114 history pending'),
+      complete:cycle.failures.length?'2114':label('2114 confirmou ausência de falhas no retorno','2114 confirmed an empty history'),
+    }[cycle.history_coverage];
+    const rows=cycle.failures.flatMap(f=>(f.repairs.length?f.repairs:[{}]).map(repair=>{
+      const note=Object.keys(repair).length
+        ?'<small>'+(repair.repair_time?esc(dt(repair.repair_time))+' · ':'')+
+          label('Candidato por identidade exata','Exact-identity candidate')+'</small>':'';
+      return '<tr><td>'+esc(dt(f.defect_time))+(f.hist_seq!=null?'<small>Hist Seq '+esc(f.hist_seq)+'</small>':'')+
+        '</td><td>'+esc([f.defect_code,f.defect_desc].filter(Boolean).join(' · ')||'—')+
+        '</td><td>'+esc(fmt(f.station))+'</td><td>'+esc(fmt(repair.repair_user_name||repair.repair_user))+
+        '</td><td>'+esc(fmt(repair.repair_comment))+note+'</td><td>'+esc(relation[f.temporal_relation])+
+        (f.recurrence?'<br><span class="status ok" data-component-recurrence>'+label('Recorrência','Recurrence')+'</span>':'')+
+        '</td></tr>';
+    })).join('');
+    return '<article class="mes-context-panel"><h4>'+label('Uso','Use')+' '+esc(fmt(cycle.use_number))+
+      ' · '+esc(cycle.pcba_sn)+'</h4><p class="mes-context">'+label('Linha','Line')+' '+esc(fmt(cycle.line))+
+      ' · '+label('Modelo','Model')+' '+esc(fmt(cycle.model))+
+      (!cycle.model&&cycle.board_model_2114?' · '+label('Modelo informado pela 2114','Model reported by 2114')+' '+esc(cycle.board_model_2114):'')+
+      ' · '+label('Montagem','Binding')+' '+esc(dt(cycle.bind_time_utc))+
+      ' · '+label('Desmontagem','Unbinding')+' '+esc(dt(cycle.unbind_time_utc))+' · '+esc(coverage||'')+'</p>'+
+      (rows?'<div class="table-wrap"><table><thead><tr>'+columns.map(column=>'<th scope="col">'+esc(column)+'</th>').join('')+
+      '</tr></thead><tbody>'+rows+'</tbody></table></div>':'')+'</article>';
+  }).join('');
+  const pages=Math.ceil(model.observed_cycles.length/COMPONENT_CYCLES_PER_PAGE);
+  return '<section class="mes-context-panel" data-component-history><div class="section-head"><h3>'+
+    label('Histórico do componente','Component history')+' · '+esc(model.query_material_sn)+'</h3></div>'+
+    '<div class="ames-summary-grid">'+stats.map(([term,value])=>'<div class="stat"><small>'+esc(term)+
+      '</small><strong>'+esc(fmt(value))+'</strong></div>').join('')+'</div>'+
+    '<p class="mes-context" role="status">'+esc(progress)+' · '+(model.coverage==='complete'?label('Leitura 3074/2114 concluída','3074/2114 completed'):
+      label('Cobertura parcial','Partial coverage'))+(p.repairs_pending?.length?' · 3012 '+label('pendente','pending')+' '+p.repairs_pending.length:'')+'</p>'+
+    (cycles?'<p class="mes-context">'+label('Recorrência indica o mesmo modo em PCBAs distintas durante vínculos comprovados. A causa permanece em aberto.',
+      'Recurrence means the same mode on distinct boards during proven bindings. The cause remains open.')+'</p>':'')+
+    cycles+(pages>1?'<div class="mes-pagination"><button class="button secondary" type="button" data-component-page="-1"'+
+      (page===0?' disabled':'')+'>'+label('Anterior','Previous')+'</button><span>'+esc((page+1)+' / '+pages)+'</span>'+
+      '<button class="button secondary" type="button" data-component-page="1"'+(page+1===pages?' disabled':'')+'>'+
+      label('Próxima','Next')+'</button></div>':'')+'</section>';
+}
+
+export function createComponentHistoryView(root,store,client){
+  const label=(pt,en)=>t(root.ownerDocument.documentElement.lang,pt,en);
+  root.innerHTML='<form class="ames-console-form ames-sn-search" data-no-i18n><div class="ames-sn-grid ames-sn-grid-direct"><label class="ames-sn-input">'+
+    label('SN do componente','Component SN')+'<input name="component_sn" maxlength="128" autocomplete="off" required></label>'+
+    '<button class="button primary" type="submit">'+label('Consultar histórico','Query history')+'</button></div>'+
+    '<label class="mes-opt-in"><input type="checkbox" name="include_3012"> '+label('Consultar a 3012 se faltarem dados de reparo',
+      'Query 3012 for missing repair details')+'</label></form>'+
+    '<div class="mes-job-strip" role="status" data-component-status></div>'+
+    '<div class="mes-pagination"><button class="button secondary" type="button" data-component-resume hidden>'+
+    label('Retomar pendências','Resume pending work')+'</button></div><div data-component-result data-no-i18n></div>';
+  const form=root.querySelector('form'),resume=root.querySelector('[data-component-resume]');
+  const input=form.elements.component_sn,results=root.querySelector('[data-component-result]');
+  const status=root.querySelector('[data-component-status]');
+  let page=0,jobId='',result=null,submitting=false,error='';
+  async function run(sn){
+    if(!sn||submitting)return;
+    submitting=true;error='';render();
+    try{await client.collect('component',{sn,include_3012:form.elements.include_3012.checked});}
+    catch(e){error=String(e.message||e);}
+    finally{submitting=false;render();}
+  }
+  function render(){
+    const agent=store.agent(),job=agent.job;
+    const component=agent.resultSource==='component'&&job?.result?.lookup_mode==='component';
+    const busy=['starting','queued','running','in_progress','cancelling'].includes(job?.status);
+    const capable=agent.status==='connected'&&agent.capabilities?.component_history===true;
+    form.querySelector('button').disabled=!capable||busy||submitting;
+    resume.disabled=!capable||busy||submitting;
+    resume.hidden=!component||!job.result.resumable||busy;
+    status.textContent=error||(!capable?label('Conecte um agente com Histórico do componente.',
+      'Connect an agent with Component history.'):component||job?.scope?.lookup_mode==='component'?job.message||'':'');
+    if(!component){result=null;results.replaceChildren();return;}
+    if(job.id!==jobId){jobId=job.id;page=0;}
+    result=job.result;
+    results.innerHTML=renderComponentHistory(result,root.ownerDocument.documentElement.lang,page);
+  }
+  form.addEventListener('submit',event=>{event.preventDefault();void run(input.value.trim());});
+  resume.addEventListener('click',()=>{input.value=result?.sn||input.value;void run(input.value.trim());});
+  results.addEventListener('click',event=>{
+    const button=event.target.closest('[data-component-page]');
+    if(button){page+=Number(button.dataset.componentPage);render();}
+  });
+  return {render};
+}

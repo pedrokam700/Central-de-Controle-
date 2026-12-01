@@ -70,6 +70,22 @@ test('scope validates exact lines, supported profiles and limits',()=>{
   assert.deepEqual(collectionScope({...scope,lines:[line,line]}),scope);
   for(const patch of [{lines:[]},{lines:['1']},{performance:'turbo'},{max_pcbas:-1},{max_failures:1.5},{defect_codes:['']}])assert.throws(()=>collectionScope({...scope,...patch}));
 });
+test('component lookup sends only the exact SN and remains separate from the PCBA result',async()=>{
+  const h=harness();
+  h.routes['v2/capabilities'].component_history=true;
+  h.routes['sn-lookup']={id:'C',kind:'sn_lookup',status:'queued'};
+  const result={lookup_mode:'component',sn:'LAB-MAT',component_progress:{identified:31,completed:29}};
+  h.routes['jobs/C']={id:'C',kind:'sn_lookup',status:'running',result};
+  await h.client.connect();
+  await h.client.collect('component',{sn:' LAB-MAT '});
+  const request=h.calls.find(c=>c.key==='sn-lookup').body;
+  assert.deepEqual(request,{sn:'LAB-MAT',lookup_mode:'component',include_3012:false,request_id:request.request_id});
+  assert.equal(h.store.agent().job.scope.lookup_mode,'component');
+  await h.tick();
+  assert.equal(h.store.agent().resultSource,'component');
+  assert.deepEqual(h.store.agent().job.result,result);
+  h.client.clear();
+});
 test('old agent blocked after fast readiness; real scheduler health required',async()=>{
   const h=harness();h.routes.health.mes_scheduler={};await assert.rejects(h.client.connect(),/patch/);assert.equal(h.store.agent().status,'disconnected');assert.deepEqual(h.calls.map(c=>c.key),['ready','health']);
 });

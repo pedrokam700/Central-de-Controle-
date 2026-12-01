@@ -171,7 +171,8 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       // without copying MES evidence into the source-selection receipt.
       const trace_receipt=raw.kind==='deep_trace'&&collected&&Object.keys(collected).length
         ?{snapshot_ids:collected}:null;
-      publish({...(raw.kind==='sn_lookup'&&raw.result?{resultSource:'sn'}:{}),job:{id:raw.id,kind:raw.kind,status:raw.status,stage:raw.stage,message:raw.message,progress:raw.progress,created_at:raw.created_at,started_at:raw.started_at,finished_at:raw.finished_at,mes_state:raw.mes_state,stage_progress:raw.stage_progress||{},live_events:projectLiveJobEvents(raw.live_events),partial_refresh:raw.partial_refresh||0,scope:raw.scope,error:raw.error,collection_receipt,collection_summary,trace_receipt,result:['sn_lookup','deep_trace'].includes(raw.kind)?raw.result:undefined}}, ['done','error','cancelled','skipped'].includes(raw.status)?'job-finished':'job-poll');
+      const snSource=raw.result?.lookup_mode==='component'?'component':'sn';
+      publish({...(raw.kind==='sn_lookup'&&raw.result?{resultSource:snSource}:{}),job:{id:raw.id,kind:raw.kind,status:raw.status,stage:raw.stage,message:raw.message,progress:raw.progress,created_at:raw.created_at,started_at:raw.started_at,finished_at:raw.finished_at,mes_state:raw.mes_state,stage_progress:raw.stage_progress||{},live_events:projectLiveJobEvents(raw.live_events),partial_refresh:raw.partial_refresh||0,scope:raw.scope,error:raw.error,collection_receipt,collection_summary,trace_receipt,result:['sn_lookup','deep_trace'].includes(raw.kind)?raw.result:undefined}}, ['done','error','cancelled','skipped'].includes(raw.status)?'job-finished':'job-poll');
       const partial=Number(raw.partial_refresh||0),done=['done','error','cancelled','skipped'].includes(raw.status);
       if(done||(partial!==lastPartial&&now()-Math.max(lastRefresh,lastLiveRefreshAttempt)>=LIVE_DATA_REFRESH_INTERVAL_MS)){
         lastLiveRefreshAttempt=now(); // retry budget even when a slow SQLite/HTTP read fails
@@ -362,7 +363,7 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
     saveConfig:value=>action(async()=>{check();const scope=collectionScope(value);const cfg={configured_lines:scope.lines,performance:scope.performance};const saved=await request('/config',cfg);publish({config:publicConfig(saved?.config||saved)});}),
     collect:(type,value)=>action(async()=>{
       check();if(store.agent().job&&!['done','error','cancelled','skipped'].includes(store.agent().job.status))throw new Error('Aguarde ou cancele o job atual.');
-      const scope=['sn','retry_pending'].includes(type)?null:collectionScope(value);let path,body;
+      const scope=['sn','component','retry_pending'].includes(type)?null:collectionScope(value);let path,body;
       if(type==='deep'){
         path='/deep-trace';body={...scope};
         if(store.agent().capabilities?.exact_trace_targets!==true)throw Error('Atualize o agente para rastrear o snapshot exato do período selecionado.');
@@ -449,6 +450,12 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       else if(type==='today'||type==='previous_day'){path='/runs';body={preset:type,lines:scope.lines,performance:scope.performance};}
       else if(type==='custom'){path='/runs';body={preset:'custom',mode:'custom',lines:scope.lines,performance:scope.performance,start_at:value.start_at,end_at:value.end_at,shift:value.shift||null};if(!body.start_at||!body.end_at||body.start_at>=body.end_at)throw Error('Informe período válido.');}
       else if(type==='sn'){path='/sn-lookup';body={sn:String(value.sn||'').trim(),include_3022:true};if(!body.sn)throw Error('Informe o SN.');}
+      else if(type==='component'){
+        if(store.agent().capabilities?.component_history!==true)throw Error('O agente conectado precisa oferecer Histórico do componente.');
+        path='/sn-lookup';
+        body={sn:String(value.sn||'').trim(),lookup_mode:'component',include_3012:value.include_3012===true};
+        if(!body.sn||body.sn.length>128)throw Error('Informe um SN de componente válido.');
+      }
       else if(type==='imported'){path='/runs';body={mode:'manual',source_path:value.source_path,lines:scope.lines,shift:value.shift||null};if(!body.source_path)throw Error('Envie o arquivo antes de iniciar.');}
       else throw new Error('Coleta inválida.');
       // A response timeout may be followed by a publication refresh. Retrying the
@@ -460,7 +467,8 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       if(type==='deep')publish({submitting:true,error:''});
       let job;try{job=await request(path,body);if(!job?.id)throw Error('O agente não retornou um job.');}finally{if(type==='deep')publish({submitting:false});}
       pendingSubmission=null;publish({job:{id:job.id,kind:job.kind,status:job.status,stage:job.stage,message:job.message,
-        scope:{trace_mode:value.trace_mode,include_3012:type==='deep'?body.include_3012:undefined}},error:''});
+        scope:{trace_mode:value.trace_mode,include_3012:type==='deep'?body.include_3012:undefined,
+          ...(type==='component'?{lookup_mode:'component'}:{})}},error:''});
       lastPartial=-1;unschedule(timer);const token=generation;timer=schedule(()=>poll(job.id,token),850);
     }),
     cancel:()=>action(async()=>{check();const job=store.agent().job;if(job)await request('/jobs/'+encodeURIComponent(job.id)+'/cancel',{});}),

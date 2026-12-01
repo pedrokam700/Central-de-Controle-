@@ -10,6 +10,16 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='5856eb3f0cc1dd391cf93217fd068f0a044f8ab2'
 BRANCH='work/ames-p04-windows-preflight-20261118'
 ALLOWED={
+ # Exact component mode scope, pinned by the installation source contract.
+ 'ames/agent/agent_3012_patch.py',
+ 'ames/agent/agent_entry.py',
+ 'ames/agent/engine_bridge.py',
+ 'ames/console-sn-material-investigation.mjs',
+ 'ames/factory-engine/ames/tela_2114.py',
+ 'ames/factory-engine/ames/tela_3074.py',
+ 'ames/factory-engine/core/temporal_3074.py',
+ 'scripts/agent-component-history.test.py',
+ 'scripts/install98/browser-component-history.py',
  'ames/agent/store.py',
  'scripts/agent-canonical.test.py',
  'ames/agent-client.mjs',

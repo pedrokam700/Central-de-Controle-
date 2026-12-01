@@ -503,7 +503,8 @@ class Handler(a.Handler):
                 self._send({"schema":canonical.SCHEMA,"candidate_version":a.CANDIDATE_VERSION,"source_id":canonical.source_id(a.STORE),
                             "package_root":str(a.BASE_DIR.parent.resolve()),"scheduler":a.MES.snapshot(),"process_timeline":bool(support.get("ready")),
                             "process_contract":"R11_DERIVED_R12_FACTORY_GATE","process_support":support,"cursor":True,"revision":True,
-                            "durable_local_ids":True,"native_console":True,"network_guardian":True,"exact_trace_targets":True})
+                            "durable_local_ids":True,"native_console":True,"network_guardian":True,
+                            "exact_trace_targets":True,"component_history":True})
             except Exception as exc:self._send({"error":type(exc).__name__,"message":str(exc)},500)
             return
         if u.path=="/api/v1/health":

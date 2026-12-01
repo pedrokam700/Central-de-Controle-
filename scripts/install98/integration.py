@@ -144,6 +144,9 @@ def main():
   'native25 25 15 line_period_native_grids','native9 9 7 line_period_native_grids',
   'staleDetail rejected before publication','truncatedNative25 rejected before publication'))
  record('native_3028_replay_on_extracted_candidate','PASS',checks=len(replay.splitlines()))
+ run([py,'-B',ROOT/'scripts/install98/browser-component-history.py',
+      LAB/'B/frontend/Central-de-Controle-/ames',LAB/'B/factory-engine'],env=replay_env,timeout=90)
+ record('component_history_mode_and_2114_pager_on_extracted_candidate','PASS')
  A=LAB/'A';B=LAB/'B';data=A/'ames-agent/data';data.mkdir()
  fixture=runpy.run_path(str(ROOT/'scripts/fixtures/p02_installation.py'));fixture['database'](data/'ames_local.sqlite3')
  # P02 deliberately has no operational periods. Define this INSTALLATION fixture
