@@ -335,3 +335,25 @@ test('a future or foreign 2114 anchor cannot make an undated sequence a prior fa
  }
  assert.equal(boardHistSeqRecurrence(selected,[undated,{...undated,hist_seq:4}]).length,1);
 });
+
+test('a single matching earlier linked board counts once, with clock and mounting proof kept separate',()=>{
+ const s=fixture();
+ s.occurrences=[{...event,defect_code:'JG05-FS08',defect_desc:'Poor airtightness: Battery cover glue NG'}];
+ s.insights=null;
+ Object.assign(s.material_trace.records[0],{material_use_index:2,previous_pcbas_json:'["OLD","OTHER"]'});
+ s.material_trace.records.push({...s.material_trace.records[0],record_id:'duplicate'});
+ s.pcba_history.records=[
+  {pcba_sn:'P1',record_id:'mirror',defect_code:'JG05-FS08'},
+  {pcba_sn:'OLD',record_id:'past',defect_code:'JG05-FS08'},
+  {pcba_sn:'OTHER',record_id:'family',defect_code:'JG05-FS06'},
+  {pcba_sn:'OLD',record_id:'unrelated',defect_code:'GN11-WX06',defect_desc:'NFC'},
+ ];
+ const {components}=buildReuseCohorts(s),row=components.rows[0];
+ assert.equal(components.counts.same_failure,1);
+ assert.equal(components.counts.same_family,1);
+ assert.equal(components.counts.same_failure_unproven,1);
+ assert.equal(components.counts.same_failure_temporal,0);
+ assert.equal(row.historical_failure_relations.find(r=>r.record_id==='past').chronology,'undetermined');
+ assert.equal(row.historical_failure_relations.find(r=>r.record_id==='mirror').chronology,'possible_mirror');
+ assert.equal(row.historical_failure_relations.find(r=>r.record_id==='family').classification,'SIMILAR');
+});
