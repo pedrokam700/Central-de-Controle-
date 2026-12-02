@@ -1,0 +1,101 @@
+name: A-MES authorized exact Windows archive transfer
+on:
+  push:
+    branches: [work/ames-delivery-c501ea5b-20261202]
+    paths: ['.github/workflows/ames-qualified-archive-transfer.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  PRODUCT_SHA: c501ea5bed85c11c91e7beb615a307df17195beb
+  PRODUCT_BRANCH: work/ames-windows-installation-20261118
+  PRODUCT_WINDOWS_RUN: '46934718238'
+  INTERNAL_ARTIFACT: '15635307920'
+jobs:
+  qualified-delivery:
+    if: contains(github.event.head_commit.message, '[operator-zip-authorized]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify successful native Windows jobs and that original publication is blocked
+        id: precheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PYTHON'
+          import json,os,pathlib,subprocess,time
+          env=os.environ
+          assert env['GITHUB_REPOSITORY']=='pedrokam700/Central-de-Controle-'
+          assert env['GITHUB_REF_NAME']=='work/ames-delivery-c501ea5b-20261202'
+          repo=env['GITHUB_REPOSITORY']
+          original=int(env['PRODUCT_WINDOWS_RUN'])
+          sha=env['PRODUCT_SHA']
+          assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==sha
+          def api(endpoint):
+              return json.loads(subprocess.check_output(['gh','api',f'repos/{repo}/actions/{endpoint}'],text=True))
+          for _ in range(67):
+              run=api(f'runs/{original}')
+              assert (run['id'],run['path'],run['event'],run['head_branch'],run['head_sha'])==(
+                  original,'.github/workflows/ames-windows-installation.yml','push',env['PRODUCT_BRANCH'],sha)
+              if run['status']=='completed':
+                  break
+              time.sleep(10)
+          else:
+              raise SystemExit('ORIGINAL_DELIVERY_IS_STILL_RUNNING')
+          output=pathlib.Path(env['GITHUB_OUTPUT'])
+          if run['conclusion']=='success':
+              assert any(a['name']=='AMES' and not a['expired'] for a in api(f'runs/{original}/artifacts')['artifacts'])
+              output.write_text('deliver=no\n')
+          else:
+              jobs={j['name']:j for j in api(f'runs/{original}/jobs')['jobs']}
+              assert all(jobs[name]['conclusion']=='success' for name in (
+                  'genuine-windows','transfer-counterproof','assisted-preflight (windows-2022)','assisted-preflight (windows-2025)'))
+              assert jobs['qualified-delivery']['conclusion'] in ('failure','timed_out')
+              assert any(s['name']=='Require real installation evidence and all guarded regressions on this SHA' and
+                         s['conclusion']=='failure' for s in jobs['qualified-delivery']['steps'])
+              assert not any(a['name']=='AMES' and not a['expired'] for a in api(f'runs/{original}/artifacts')['artifacts'])
+              artifact=api('artifacts/'+env['INTERNAL_ARTIFACT'])
+              assert (artifact['name'],artifact['workflow_run']['head_sha'],artifact['workflow_run']['id'],artifact['expired'])==(
+                  'INTERNAL_WINDOWS_QUALIFIED_'+sha,sha,original,False)
+              output.write_text('deliver=yes\n')
+          PYTHON
+      - uses: actions/download-artifact@v5
+        if: steps.precheck.outputs.deliver == 'yes'
+        with:
+          name: ${{ format('INTERNAL_WINDOWS_QUALIFIED_{0}', env.PRODUCT_SHA) }}
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PRODUCT_WINDOWS_RUN }}
+          path: ${{ runner.temp }}/delivery98
+      - name: Require original receipt and all four exact-product regressions by run ID
+        if: steps.precheck.outputs.deliver == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALL98_DELIVERY: ${{ runner.temp }}/delivery98
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json,os
+          from pathlib import Path
+          env=os.environ
+          origin={
+            'product_sha':env['PRODUCT_SHA'],'product_branch':env['PRODUCT_BRANCH'],
+            'product_windows_run':int(env['PRODUCT_WINDOWS_RUN']),'delivery_workflow_sha':env['GITHUB_SHA'],
+            'delivery_workflow_branch':env['GITHUB_REF_NAME'],'delivery_run':int(env['GITHUB_RUN_ID']),
+            'physical':'PENDING',
+          }
+          (Path(env['INSTALL98_DELIVERY'])/'ORIGEM_ENTREGA.json').write_text(json.dumps(origin,indent=2)+'\n')
+          PYTHON
+          GITHUB_SHA="$PRODUCT_SHA" GITHUB_REF_NAME="$PRODUCT_BRANCH" GITHUB_RUN_ID="$PRODUCT_WINDOWS_RUN" \
+            python3 -B scripts/install98/delivery-gate.py
+      - uses: actions/upload-artifact@v4
+        if: steps.precheck.outputs.deliver == 'yes'
+        with:
+          name: AMES
+          path: ${{ runner.temp }}/delivery98/*
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
