@@ -5,10 +5,12 @@ on:
       - work/ames-p08-generation-reconciliation-20261118
       - work/ames-complete-candidate-20261118
       - work/ames-windows-installation-20261118
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   node-integrated:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -146,6 +148,7 @@ jobs:
           node --test --test-name-pattern='U1|N1|N2|N3|S1' scripts/audit/codex_cross_contracts_red.mjs
 
   python-integrated:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -204,6 +207,7 @@ jobs:
       - name: SN 3012 local fallback remains independent
         run: python3 -B scripts/agent-sn-3012-fallback.test.py
   chromium-integrated:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:

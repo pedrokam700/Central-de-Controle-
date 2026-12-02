@@ -4,6 +4,11 @@ on:
     branches: [work/ames-windows-installation-20261118]
   workflow_dispatch:
     inputs:
+      operator_delivery:
+        description: 'Run exact-SHA Windows qualification and the authorized ZIP publication'
+        type: boolean
+        required: false
+        default: false
       identification_only:
         description: 'Only read-only port identification tests; never rerun installation/build'
         type: boolean
@@ -19,7 +24,7 @@ permissions:
   actions: read
 jobs:
   transfer-counterproof:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operator_delivery && github.ref == 'refs/heads/work/ames-windows-installation-20261118')
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -39,7 +44,7 @@ jobs:
           python3 -B scripts/install98/period-3028.test.py -v
           python3 -B scripts/agent-component-history.test.py -v
   genuine-windows:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operator_delivery && github.ref == 'refs/heads/work/ames-windows-installation-20261118')
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -53,6 +58,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Require committed authorization for manual ZIP qualification
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          if ((git log -1 --format=%B) -notmatch '\[operator-zip-authorized\]') {
+            throw 'OPERATOR_ZIP_AUTHORIZATION_REQUIRED'
+          }
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12.10'
@@ -109,7 +121,7 @@ jobs:
           python -B scripts/install98/integration.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Transport only the exact archive installed and qualified on Windows
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')
+        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')) || (github.event_name == 'workflow_dispatch' && inputs.operator_delivery && github.ref == 'refs/heads/work/ames-windows-installation-20261118')
         uses: actions/upload-artifact@v4
         with:
           name: INTERNAL_WINDOWS_QUALIFIED_${{ github.sha }}
@@ -138,7 +150,7 @@ jobs:
 
   # Delivery is explicitly authorized independently of synthetic qualification.
   qualified-delivery:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')) || (github.event_name == 'workflow_dispatch' && inputs.operator_delivery && github.ref == 'refs/heads/work/ames-windows-installation-20261118')
     needs: [genuine-windows, transfer-counterproof, assisted-preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -185,7 +197,7 @@ jobs:
           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   assisted-preflight:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.assisted_only)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.assisted_only) || (github.event_name == 'workflow_dispatch' && inputs.operator_delivery && github.ref == 'refs/heads/work/ames-windows-installation-20261118')
     strategy:
       fail-fast: false
       matrix:

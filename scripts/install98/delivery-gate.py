@@ -3,6 +3,7 @@ import hashlib,json,os,pathlib,re,time,urllib.request
 REPO='pedrokam700/Central-de-Controle-';BRANCH='work/ames-windows-installation-20261118'
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ['GITHUB_REPOSITORY']==REPO and os.environ['GITHUB_REF_NAME']==BRANCH
 sha=os.environ['GITHUB_SHA'];assert re.fullmatch('[a-f0-9]{40}',sha)
+event=os.environ['GITHUB_EVENT_NAME'];assert event in ('push','workflow_dispatch')
 root=pathlib.Path(os.environ['INSTALL98_DELIVERY']).resolve()
 load=lambda name:json.loads((root/name).read_text(encoding='utf-8'))
 archive=root/'Central.zip';actual=hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -26,7 +27,7 @@ for attempt in range(60):
  selected={}
  for run in sorted(runs,key=lambda r:r['id']):
   name=run['path'].rsplit('/',1)[-1]
-  if name in expected and run['head_sha']==sha and run['event']=='push' and run['head_branch']==BRANCH:selected[name]=run
+  if name in expected and run['head_sha']==sha and run['event']==event and run['head_branch']==BRANCH:selected[name]=run
  if any(r['status']=='completed' and r['conclusion']!='success' for r in selected.values()):raise SystemExit('EXACT_SHA_REGRESSION_FAILURE_NO_DELIVERY')
  if set(selected)==expected and all(r['conclusion']=='success' for r in selected.values()):
   receipt={'schema':'central98-qualified-delivery-v1','sha':sha,'zip_sha256':actual,'genuine_windows_run':os.environ['GITHUB_RUN_ID'],'regressions':{n:{'run':r['id'],'url':r['html_url']} for n,r in selected.items()},'synthetic_windows_installation':'PASS','nine_real_screens':'PASS','factory_installation_authorized':False,'physical':'PENDING'}
