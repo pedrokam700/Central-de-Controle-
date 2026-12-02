@@ -20,3 +20,35 @@ export function reuseTimelineFixture(){
   process_timeline:{events:operators},insights:{ready:true,drilldowns:{}}};
  return {scope,board,snapshot,repairs,operators};
 }
+
+// Independent repeats, one corroborated 2114/3028 event, an unlinked
+// intervention and an AT passage with no recorded defect clock.
+export function reuseFieldRecoveryFixture(){
+ const f=reuseTimelineFixture(),pcba_sn=f.board.sn,scope=f.scope;
+ const [first,second,undated]=f.board.history_2114;
+ const current={...f.board.events[0],occurrence_id:'CURRENT',defect_key:'CURRENT-KEY',
+  defect_code:'JG05-FS54',defect_desc:'Poor airtightness: Deco',
+  repair_user:'AT-C',repair_time:'2026-11-15 11:00:00',repair_comment:'Comentário direto 3028'};
+ const mirror={...current,source_view:'2114',record_id:'MIRROR',repair_user:null,repair_comment:null,
+  repair_time:null,hist_seq:8,defect_type:'Analysis corroborated'};
+ const earlier={...first,defect_code:'JG05-FS54',defect_desc:'Poor airtightness: Deco'};
+ const same={...second,defect_code:earlier.defect_code,defect_desc:earlier.defect_desc};
+ const family={...undated,defect_code:'JG05-FS01',defect_desc:'Poor airtightness: TP glue NG'};
+ const repairs=[
+  {...scope,pcba_sn,row_key:'R-EXACT-1',defect_code:earlier.defect_code,
+   defect_time:'2026-11-10T11:00:00Z',repair_time:'2026-11-10 09:00:00',
+   repair_user:'AT-E1',repair_user_name:'Técnica Alfa comprovada',repair_comment:'Somente no atendimento Alfa'},
+  {...scope,pcba_sn,row_key:'R-EXACT-2',defect_code:same.defect_code,
+   defect_time:same.defect_time,repair_time:'2026-11-11 10:00:00',
+   repair_user:'AT-E2',repair_comment:'Somente no atendimento Beta'},
+  {...scope,pcba_sn,row_key:'R-UNLINKED',defect_code:family.defect_code,
+   defect_desc:family.defect_desc,repair_time:'2026-11-12 11:00:00',
+   repair_user:'AT-S',repair_comment:'Atendimento com falha sem hora'},
+ ];
+ return {...f,board:{...f.board,history_2114:[earlier,same,family,mirror],events:[current]},
+  repairs,operators:[
+   {...f.operators[0],event_id:'NON-AT-ID',station:'A5160',operator_id:'AT-E2',operator_name:'Técnico Beta por ID'},
+   {...f.operators[0],event_id:'AT-VISIT',station:'TAN10101A690001',operator_id:'O-AT',operator_name:'Operadora da passagem AT'},
+   {...f.operators[0],event_id:'ROUTINE',station:'A5200',operator_id:'O-OTHER',operator_name:'Operador de rotina'}
+  ]};
+}

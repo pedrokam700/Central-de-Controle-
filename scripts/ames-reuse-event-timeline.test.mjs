@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderBoardComparisonTable,renderComponentComparisonTable,consolidateComponentHistory} from '../ames/console-reuse-cohorts.mjs';
-import {reuseTimelineFixture} from './fixtures/reuse-timeline.mjs';
+import {reuseTimelineFixture,reuseFieldRecoveryFixture} from './fixtures/reuse-timeline.mjs';
 import {buildReuseHistoryTimeline} from '../ames/data/reuse-history-timeline.mjs';
 globalThis.document={documentElement:{lang:'pt-BR'}};
 
@@ -146,4 +146,25 @@ test('sole operational rows are the three pertinent failures; source history rem
  assert.doesNotMatch(compact,/Export Repair|A6900|H01/);
  assert.match(html,/<details data-reuse-technical>/);
  assert.match(html,/data-reuse-3012-occurrence/);
+});
+
+test('compact cells recover exact, unattached, and direct repair evidence with separate clocks',()=>{
+ const f=reuseFieldRecoveryFixture();
+ const html=renderBoardComparisonTable(f.board,{repairs:f.repairs,operators:f.operators}).split('<details data-reuse-technical>')[0];
+ const rows=[...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].slice(1)
+  .map(row=>[...row[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map(cell=>cell[1]));
+ const first=rows.find(c=>c[6].includes('Somente no atendimento Alfa'));
+ const second=rows.find(c=>c[6].includes('Somente no atendimento Beta'));
+ assert.ok(first,'known stored 3012 repair must be visible in the operational table');
+ assert.ok(second);
+ assert.match(first[3],/10\/11\/2026 08:00:00/);
+ assert.match(first[4],/Técnica Alfa comprovada/);
+ assert.match(second[3],/11\/11\/2026 08:00:00/);
+ assert.match(second[4],/Técnico Beta por ID/);
+ const lost=rows.find(c=>c[6].includes('Atendimento com falha sem hora'));
+ assert.equal(lost[3],'—');assert.match(lost[4],/AT-S/);assert.match(lost[5],/11:00:00/);
+ const direct=rows.find(c=>c[6].includes('Comentário direto'));
+ assert.match(direct[2],/Analysis corroborated/);assert.match(direct[4],/AT-C/);
+ assert.equal(rows.filter(c=>c[3].includes('15/11/2026 10:00:00')).length,1);
+ assert.doesNotMatch(html,/Operador de rotina/);
 });

@@ -3,16 +3,27 @@ import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {reuseTimelineFixture} from './fixtures/reuse-timeline.mjs';
+import {reuseTimelineFixture,reuseFieldRecoveryFixture} from './fixtures/reuse-timeline.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE).href:'playwright');
-const fixture=reuseTimelineFixture();
+const fixture=reuseTimelineFixture(),fields=reuseFieldRecoveryFixture();
 const harness=`import {mountReuseCohorts} from '/ames/console-reuse-cohorts.mjs';
-const fixture=${JSON.stringify(fixture)};window.qa={calls:{repairs:0,operators:0},fixture};
+const fixture=${JSON.stringify(fixture)},fields=${JSON.stringify(fields)};window.qa={calls:{repairs:0,operators:0},fixture};
 qa.show=(lang='pt-BR',dark=false,mode='ok')=>{
  document.documentElement.lang=lang;document.body.classList.toggle('dark',dark);qa.calls={repairs:0,operators:0};
  mountReuseCohorts(document.querySelector('#root'),fixture.snapshot,{
  cachedRepairHistory:async()=>{qa.calls.repairs++;if(mode==='repair-error')throw Error('synthetic read failure');return mode==='long'?Array.from({length:23},(_,i)=>({...fixture.repairs[0],row_key:'R'+i,repair_comment:'Nota '+i})):fixture.repairs;},
  cached3022Operators:async()=>{qa.calls.operators++;if(mode==='operator-error')throw Error('synthetic read failure');return fixture.operators.map(e=>({...e,snapshot_id:Number(e.snapshot_id),source_id:undefined,snapshot_revision:undefined,operator_role:'observed_process_operator'}));}});
+};
+qa.fields=()=>{
+ const {board,repairs,operators,snapshot}=fields;
+ const updated={...snapshot,occurrences:board.events,pcba_history:{records:board.history_2114},
+  material_trace:{records:snapshot.material_trace.records.map(r=>({...r,current_defect_key:'CURRENT-KEY',
+   defect_code:'JG05-FS54',material_use_index:2,previous_pcbas_json:'[]'}))}};
+ qa.calls={repairs:0,operators:0};
+ mountReuseCohorts(document.querySelector('#root'),updated,{
+  cachedRepairHistory:async()=>{qa.calls.repairs++;if(qa.calls.repairs===1)throw Error('synthetic transient error');return repairs;},
+  cached3022Operators:async()=>{qa.calls.operators++;return operators;}
+ });
 };qa.show();`;
 const root=process.cwd(),server=http.createServer((req,res)=>{
  const name=new URL(req.url,'http://local').pathname;
@@ -82,6 +93,34 @@ try{
  assert.match(await component.locator('table:visible').innerText(),/SYNTH-PCBA-OLD/);
  assert.match(await component.locator('table:visible').innerText(),/Histórico não disponível/);
  assert.match(await component.locator('table:visible').innerText(),/Vínculo 3074 · Y/);
+ await page.evaluate(()=>qa.fields());
+ await page.locator('[data-cohort-kind="components"][data-cohort-metric="observed"]').click();
+ const material=page.locator('details[data-cohort-row]').first();
+ const summary=material.locator('summary').first();
+ await summary.click();
+ await material.locator('[data-timeline-coverage="3012"]').waitFor({state:'attached'});
+ assert.match(await material.locator('table:visible').innerText(),/Comentário direto 3028/);
+ assert.match(await material.locator('[data-timeline-coverage="3012"]').textContent(),/indisponível/);
+ await summary.click();await summary.click();
+ await page.waitForFunction(()=>qa.calls.repairs===2,{},{timeout:3000});
+ const table=material.locator('table:visible');
+ const headers=await table.locator('thead th').allTextContents();
+ assert.deepEqual(headers,['PCBA / Vínculo 3074','Falha','Análise 2114','Hora da falha','Técnico AT','Hora do reparo','Comentário AT','Relação com a falha atual']);
+ const tableRows=()=>table.locator('tbody tr').evaluateAll(rows=>rows.map(r=>[...r.cells].map(c=>c.innerText)));
+ await table.getByText('Técnica Alfa comprovada').waitFor({state:'visible'});
+ const rows=await tableRows();
+ const find=comment=>rows.find(r=>r[6].includes(comment));
+ const alfa=find('Somente no atendimento Alfa'),beta=find('Somente no atendimento Beta'),unknown=find('Atendimento com falha sem hora'),current=find('Comentário direto 3028');
+ assert.match(alfa[3],/10\/11\/2026 08:00:00/);assert.match(alfa[4],/Técnica Alfa comprovada/);assert.match(alfa[5],/09:00:00/);
+ assert.match(beta[3],/11\/11\/2026 08:00:00/);assert.match(beta[4],/Técnico Beta por ID/);assert.match(beta[5],/10:00:00/);
+ assert.equal(unknown[3],'—');assert.match(unknown[4],/AT-S/);assert.match(unknown[5],/11:00:00/);assert.match(unknown[7],/Sem associação individual/);
+ assert.match(current[2],/Analysis corroborated/);assert.match(current[4],/AT-C/);assert.match(current[7],/Falha atual/);
+ assert.equal(rows.filter(r=>r[0].includes('SYNTH-PCBA-A')&&r[3].includes('15/11/2026 10:00:00')).length,1);
+ assert.ok(rows.some(r=>r[1].includes('A6900')&&r[3]==='—'&&r[4].includes('Operadora da passagem AT')&&r[5]==='—'));
+ assert.ok(!rows.some(r=>r.join(' ').includes('Operador de rotina')));
+ assert.equal(await page.evaluate(()=>qa.calls.operators),1,'cached successful process read is retained during repair retry');
+ assert.match(await table.innerText(),/Mesma falha/);assert.match(await table.innerText(),/Mesma família/);
+ await page.screenshot({path:path.join(out,'reuse-fields-after-pt.png'),fullPage:true});
  assert.deepEqual(errors,[]);
  console.log('U1b Chromium PASS: independent events, single table, PT/EN × themes, visible names/comments, cached reads, partial/error safety, multiple bound boards');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
