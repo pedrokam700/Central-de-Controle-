@@ -1,19 +1,12 @@
-name: A-MES genuine Windows installation isolated synthetic qualification
+name: A-MES authorized exact-SHA 88bc33ea operator candidate
 on:
   push:
-    branches: [work/ames-windows-installation-20261118]
-  workflow_dispatch:
-    inputs:
-      identification_only:
-        description: 'Only read-only port identification tests; never rerun installation/build'
-        type: boolean
-        required: true
-        default: true
-      assisted_only:
-        description: 'Only integrated assisted preflight tests; no installation or builder'
-        type: boolean
-        required: false
-        default: false
+    branches: [work/ames-delivery-88bc33ea-20261202]
+    paths: ['.github/workflows/ames-windows-installation.yml']
+env:
+  PRODUCT_SHA: 88bc33ea012a0da5619ac417e91d59360f17886f
+  PRODUCT_BRANCH: work/ames-windows-installation-20261118
+  PRODUCT_WINDOWS_RUN: '46868590218'
 permissions:
   contents: read
   actions: read
@@ -29,7 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.PRODUCT_SHA }}
           fetch-depth: 0
+          persist-credentials: false
       - run: |
           python3 -B scripts/install98/transfer-red.test.py -v
           python3 -B scripts/install98/source-contract.test.py -v
@@ -52,7 +47,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.PRODUCT_SHA }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12.10'
@@ -106,13 +103,18 @@ jobs:
         timeout-minutes: 20
         shell: powershell
         run: |
+          if ((git rev-parse HEAD) -ne $env:PRODUCT_SHA) { throw 'PRODUCT_CHECKOUT_SHA_MISMATCH' }
+          # Keep Actions metadata intact outside this process. The unchanged
+          # integration script consumes its checkout identity via these names.
+          $env:GITHUB_SHA = $env:PRODUCT_SHA
+          $env:GITHUB_REF_NAME = $env:PRODUCT_BRANCH
           python -B scripts/install98/integration.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Transport only the exact archive installed and qualified on Windows
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')
         uses: actions/upload-artifact@v4
         with:
-          name: INTERNAL_WINDOWS_QUALIFIED_${{ github.sha }}
+          name: INTERNAL_WINDOWS_QUALIFIED_${{ env.PRODUCT_SHA }}
           path: ${{ runner.temp }}/CENTRAL-INSTALL-LAB-${{ github.run_id }}/delivery/*
           if-no-files-found: error
           retention-days: 1
@@ -121,7 +123,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: WINDOWS_INSTALLATION_EVIDENCE_${{ github.sha }}
+          name: WINDOWS_INSTALLATION_EVIDENCE_${{ env.PRODUCT_SHA }}
           path: |
             ${{ runner.temp }}/CENTRAL-INSTALL-LAB-${{ github.run_id }}/containment.json
             ${{ runner.temp }}/CENTRAL-INSTALL-LAB-${{ github.run_id }}/dependency-receipt.json
@@ -144,15 +146,41 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
       - uses: actions/download-artifact@v5
         with:
-          name: INTERNAL_WINDOWS_QUALIFIED_${{ github.sha }}
+          name: INTERNAL_WINDOWS_QUALIFIED_${{ env.PRODUCT_SHA }}
           path: ${{ runner.temp }}/delivery98
       - name: Require real installation evidence and all guarded regressions on this SHA
         env:
           GH_TOKEN: ${{ github.token }}
           INSTALL98_DELIVERY: ${{ runner.temp }}/delivery98
-        run: python3 -B scripts/install98/delivery-gate.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCT_WINDOWS_RUN" > "$RUNNER_TEMP/product-windows-run.json"
+          python3 -B - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          env = os.environ
+          run = json.loads((Path(env["RUNNER_TEMP"]) / "product-windows-run.json").read_text())
+          assert (run["path"], run["event"], run["head_branch"], run["head_sha"], run["status"], run["conclusion"]) == (
+              ".github/workflows/ames-windows-installation.yml", "push", env["PRODUCT_BRANCH"],
+              env["PRODUCT_SHA"], "completed", "success")
+          provenance = {
+              "product_sha": env["PRODUCT_SHA"], "product_branch": env["PRODUCT_BRANCH"],
+              "product_windows_run": int(env["PRODUCT_WINDOWS_RUN"]),
+              "delivery_workflow_sha": env["GITHUB_SHA"], "delivery_workflow_branch": env["GITHUB_REF_NAME"],
+              "delivery_run": int(env["GITHUB_RUN_ID"]), "physical": "PENDING",
+          }
+          (Path(env["INSTALL98_DELIVERY"]) / "ORIGEM_ENTREGA.json").write_text(
+              json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(provenance))
+          PYTHON
+          GITHUB_SHA="$PRODUCT_SHA" GITHUB_REF_NAME="$PRODUCT_BRANCH" python3 -B scripts/install98/delivery-gate.py
       - name: Downloadable complete candidate with LAB qualification and physical gates pending
         uses: actions/upload-artifact@v4
         with:
@@ -162,30 +190,8 @@ jobs:
           retention-days: 30
           compression-level: 0
 
-  readonly-identification:
-    if: github.event_name == 'workflow_dispatch' && inputs.identification_only
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    env:
-      GIT_CONFIG_COUNT: '1'
-      GIT_CONFIG_KEY_0: core.autocrlf
-      GIT_CONFIG_VALUE_0: 'false'
-    steps:
-      - uses: actions/checkout@v7
-      - name: Standalone read-only identification synthetic counterproofs only
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          Write-Output 'PRODUCT_SHA=3ab8df55e03fa2b961df100649de6541d2232bd6; ONLY_PORT_IDENTIFICATION_TESTS; NO_BUILD_OR_INSTALLATION'
-          & ./scripts/install98/port-identification.test.ps1
-          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
   assisted-preflight:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.assisted_only)
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -199,7 +205,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.PRODUCT_SHA }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Integrated coordinator preflight and restrictive policy counterproofs only
         shell: powershell
         run: |
