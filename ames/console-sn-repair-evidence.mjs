@@ -118,9 +118,9 @@ export function projectRepairTechnicianNames(repairs=[],events=[],{identitySourc
   const id=value(repair,'repair_user','Repair User');
   const people=witnesses.get(key(pcbaOf(repair),id));
   const known=inDomain(repair)?domain.get(normalizedId(id)):null;
-  const name=explicitRepairName(repair)||(known
-   ?(known.size===1?known.values().next().value:null)
-   :resolvedRepairName(repair,people?.values()||[]));
+  const name=known
+   ?explicitRepairName(repair)||(known.size===1?known.values().next().value:null)
+   :resolvedRepairName(repair,people?.values()||[]);
   return {...repair,repair_technician_name:name};
  });
 }

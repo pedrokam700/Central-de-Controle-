@@ -10,7 +10,7 @@ class Source(unittest.TestCase):
   changed=git('diff','--name-only',BASE,'HEAD').splitlines()
   # Exact reviewed deltas for owned Home/OPC tabs and session-failure recovery.
   navigation_files = {
-   'ames/console-sn-repair-evidence.mjs': '3ccda4e53335fe7692579389403c8d1d72bf392df59f0d2932785f1a9ac97b05',
+   'ames/console-sn-repair-evidence.mjs': '9ccaf84a438087eb25a80879acf37a3ff9153774f1f8a0dfd2ffa37376f8e12b',
    'ames/agent/repair_3012.py': '57c8f6c71bda9af0fe86c458421c6be24f17148ceaa5d08aa6b33adc282e4458',
    'tools/ames-lab/p08_profile.json': 'b04e56e815beeb6042a22ae2419059bac92eb17729d24cb7cf8c3cdea89c1ab1',
    'ames/data/reuse-history-timeline.mjs': 'b93ee686b340976c58b2cf26c61dfee47174178776f2b7f39bb759ac5a69c5eb',
