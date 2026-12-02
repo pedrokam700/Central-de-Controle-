@@ -15,6 +15,7 @@ ALLOWED={
  'ames/console-wave3-views.mjs',
  'ames/data/canonical.mjs',
  'scripts/ames-sync.test.mjs',
+ 'scripts/agent-performance-equivalence.test.py',
  'scripts/fixtures/reuse-timeline.mjs',
  'scripts/ames-console.test.mjs',
  'scripts/ames-trace-status.test.mjs',
