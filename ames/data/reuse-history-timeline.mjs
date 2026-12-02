@@ -1,11 +1,14 @@
 // Presentation of source observations only: no physical reuse classification,
 // occurrence/repair join, clock inference, or MES access.
-import {parseFailureInstant} from './production-evidence.mjs';
+import {compatibleExplicitLineage,parseFailureInstant} from './production-evidence.mjs';
+import {productKey} from './contract.mjs';
 import {projectRepairTechnicianNames} from '../console-sn-repair-evidence.mjs';
 const text=v=>String(v??'').trim();
 const field=(r,...keys)=>keys.map(k=>r?.[k]).find(v=>v!==undefined&&v!==null&&text(v)!=='')??null;
 const rawOf=r=>r?.raw?.raw||r?.raw||{};
 const read=(r,...keys)=>field(r,...keys)??field(rawOf(r),...keys);
+const repairIds=['repair_user','Repair User','repairUser','repair_technician_id'];
+const repairNames=['repair_technician_name','repair_user_name','Repair User Name','RepairUserName','repairUserName','Repair User Desc','repair_user_desc','repairUserDesc'];
 const operatorIds=['operator_id','Tran User Id','Tran User ID','Transaction User Id','Operator ID','Employee ID','User Id'];
 const operatorNames=['operator_name','tran_user_name','Tran User','Tran User Name','Transaction User Name','Operator Name','Employee Name','User Name','Tran User Desc','User Full Name'];
 const pcba=r=>text(read(r,'pcba_sn','PCBA','Lot Id','current_pcba_sn'));
@@ -15,23 +18,23 @@ const meta=r=>({source_id:field(r,'source_id')??r.provenance?.source_id??null,
  period:r.period??r.provenance?.period??null,raw_ref:r.raw_ref??null});
 const person=(r,role,idKeys,nameKeys)=>{
  const id=text(read(r,...idKeys)),name=text(read(r,...nameKeys));
- return id||name?{role,id:id||null,name:name&&name!==id?name:null}:null;
+ return id||name?{role,id:id||null,name:name&&name.toUpperCase()!==id.toUpperCase()?name:null}:null;
 };
 export function reuseHistoryIdentity(row={}){
  const source=row.source_view||row.source||'';
  // Content accompanies IDs: contradictory same-ID observations are retained,
  // rather than choosing a person's name or silently dropping a revision.
  return JSON.stringify([source,pcba(row),meta(row),
-  row.record_id??null,row.event_id??null,row.row_key??null,row.defect_key??null,
+  row.record_id??null,row.event_id??null,row.row_key??null,row.defect_key??null,row.occurrence_id??null,
   read(row,'hist_seq','Hist Seq','Defect Hist Seq'),
   read(row,'defect_code','Defect Code'),read(row,'defect_desc','Defect Description'),
-  read(row,'defect_time','Defect Time'),read(row,'event_time','Tran Time'),read(row,'repair_time','Repair Time'),
+  read(row,'defect_time','Defect Time'),read(row,'event_time','Tran Time'),read(row,'repair_time','Repair Time','repairTime'),
   read(row,'defect_type','Defect Type'),read(row,'repair_status','Repair Status'),
   read(row,'defect_user','Defect User'),read(row,'defect_user_name','Defect User Name'),
-  read(row,'repair_user','Repair User'),read(row,'repair_user_name','repair_technician_name','Repair User Name','repairUserName'),
+  read(row,...repairIds),read(row,...repairNames),
   read(row,...operatorIds),read(row,...operatorNames),
   read(row,'station','operation_code','Working Oper Code'),row.operator_role??null,
-  read(row,'repair_comment','Repair Comment'),row.actors??null,
+  read(row,'repair_comment','Repair Comment','repairComment'),row.actors??null,
   row.usage_status??null,row.bind_time_utc??null,row.unbind_time_utc??null,row.role??null]);
 }
 function processObservations(rows){
@@ -86,7 +89,8 @@ function processObservations(rows){
 function mergeRepairCopies(rows){
  const buckets=new Map(),unkeyed=[];
  const fields=['record_id','repair_technician_id','repair_user_name','defect_user_name','reason_code','repair_status','defect_code','defect_desc','defect_time','repair_time','repair_code','repair_desc',
-  'repair_user','repair_technician_name','repair_comment','defect_user','hist_seq','repaired_location','reason_desc'];
+  'repair_user','repair_technician_name','repair_comment','defect_user','hist_seq','repaired_location','reason_desc',
+  'defect_key','current_occurrence_id'];
  for(const row of rows){
   if(!row.row_key){unkeyed.push(row);continue;}
   const key=JSON.stringify([pcba(row),row.row_key]);
@@ -116,29 +120,33 @@ function mergeRepairCopies(rows){
 export function buildReuseHistoryTimeline({failures=[],repairs=[],operators=[],bindings=[],pcbas=[]}={}){
  const boards=new Set((pcbas.length?pcbas:[...failures,...bindings,...repairs].map(pcba)).filter(Boolean));
  const process=processObservations(operators).filter(r=>boards.has(pcba(r)));
- const named=mergeRepairCopies(projectRepairTechnicianNames(repairs.filter(r=>boards.has(pcba(r))),operators));
- const input=[...failures,...named.map(r=>({...r,source_view:'3012'})),...process];
+ const cacheRows=repairs.filter(r=>boards.has(pcba(r)));
+ const direct=failures.filter(row=>read(row,...repairIds));
+ const resolve=[...cacheRows,...direct].map(row=>({...row,repair_user:read(row,...repairIds)}));
+ const names=projectRepairTechnicianNames(resolve,operators);
+ const named=mergeRepairCopies(names.slice(0,cacheRows.length));
+ const directRows=new Map(direct.map((row,index)=>[row,names[cacheRows.length+index]]));
+ const input=[...failures.map(row=>directRows.get(row)||row),...named.map(r=>({...r,source_view:'3012'})),...process];
  // A physically linked board with no available history still needs an explicit
  // context row. It must not disappear or acquire a fabricated zero history.
- const represented=new Set(input.map(pcba));
+ const represented=new Set(failures.filter(row=>read(row,'defect_code','Defect Code')).map(pcba));
  input.push(...bindings.filter(b=>!represented.has(pcba(b))).map(b=>({...b,source_view:'3074'})));
  const seen=new Set(),result=[];
  for(const row of input){
   const source_view=row.source_view||row.source;
   if(!['2114','3028','3012','3022','3074'].includes(source_view)||!boards.has(pcba(row)))continue;
-  const actors=source_view==='3012'
-   ?[person(row,'repair_user',['repair_user','Repair User'],['repair_technician_name','repair_user_name','Repair User Name'])]
-   :source_view==='3022'
-    ?[person(row,'process_operator',operatorIds,operatorNames)]
-    :[person(row,'defect_author',['defect_user','Defect User'],['defect_user_name','Defect User Name'])];
-  const event={...row,...meta(row),source_view,pcba_sn:pcba(row),actors:actors.filter(Boolean),
+  const authors=source_view==='3022'?[person(row,'process_operator',operatorIds,operatorNames)]:[
+   person(row,'repair_user',repairIds,repairNames),
+   ...(['2114','3028'].includes(source_view)?[person(row,'defect_author',['defect_user','Defect User'],['defect_user_name','Defect User Name'])]:[])
+  ];
+  const event={...row,...meta(row),source_view,pcba_sn:pcba(row),actors:authors.filter(Boolean),
    hist_seq:read(row,'hist_seq','Hist Seq','Defect Hist Seq'),
    defect_code:read(row,'defect_code','Defect Code'),defect_desc:read(row,'defect_desc','Defect Description'),
    defect_type:read(row,'defect_type','Defect Type'),repair_status:read(row,'repair_status','Repair Status'),
-   defect_time:read(row,'defect_time','Defect Time'),repair_time:read(row,'repair_time','Repair Time'),
+   defect_time:read(row,'defect_time','Defect Time'),repair_time:read(row,'repair_time','Repair Time','repairTime'),
    event_time:source_view==='3022'?read(row,'event_time','Tran Time'):null,
-   repair_comment:read(row,'repair_comment','Repair Comment'),
-   bindings:bindings.filter(b=>pcba(b)===pcba(row))};
+   repair_comment:read(row,'repair_comment','Repair Comment','repairComment'),
+   bindings:bindings.filter(b=>pcba(b)===pcba(row)&&compatibleExplicitLineage(meta(b),meta(row)))};
   const key=reuseHistoryIdentity(event);if(seen.has(key))continue;seen.add(key);
   event.identity=key;
   // Keep all three clocks intact. Only choose a sort key, never fill a field.
@@ -166,4 +174,124 @@ function secondary(a,b){
  if(a.source_view===b.source_view&&a.pcba_sn===b.pcba_sn&&scope(a)===scope(b)&&
     a.hist_seq!==null&&b.hist_seq!==null)return Number(a.hist_seq)-Number(b.hist_seq);
  return 0;
+}
+
+const primaryFault=e=>['2114','3028'].includes(e.source_view)&&Boolean(e.defect_code);
+const repairing=e=>e.actors.find(actor=>actor.role==='repair_user');
+const exactClock=value=>/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:[Zz]|[+-]\d{2}:?\d{2})?$/.test(text(value))
+ ?parseFailureInstant(value):null;
+const defectCode=e=>text(e.defect_code).toUpperCase();
+const product=e=>productKey(e.product||e.product_model);
+const durableId=e=>e.occurrence_id||(e.source_view==='3012'&&
+ (e.occurrence_match==='proven'||e.repair_confirmed===true&&e.association==='exact_occurrence')
+ ?e.current_occurrence_id:null);
+const conflict=(a,b)=>Boolean(text(a)&&text(b)&&text(a)!==text(b));
+const idKeys=e=>{
+ const tokens=[];
+ const failure=exactClock(e.defect_time);
+ if(durableId(e))tokens.push(['occurrence',durableId(e)]);
+ if(primaryFault(e)&&e.record_id)tokens.push(['occurrence',e.record_id]);
+ if(e.defect_key)tokens.push(['key',e.defect_key]);
+ if(failure!==null&&defectCode(e))tokens.push(['defect',defectCode(e),failure]);
+ return tokens.map(token=>JSON.stringify([e.pcba_sn,...token]));
+};
+function byIdentity(rows){
+ const index=new Map();
+ for(const row of rows)for(const key of idKeys(row)){
+  if(!index.has(key))index.set(key,[]);
+  index.get(key).push(row);
+ }
+ return index;
+}
+function matching(row,index){
+ return [...new Set(idKeys(row).flatMap(key=>index.get(key)||[]))].filter(candidate=>{
+  if(!compatibleExplicitLineage(row,candidate)||conflict(durableId(row),durableId(candidate))||
+     conflict(row.defect_key,candidate.defect_key)||conflict(defectCode(row),defectCode(candidate))||
+     conflict(product(row),product(candidate)))return false;
+  const a=parseFailureInstant(row.defect_time),b=parseFailureInstant(candidate.defect_time);
+  return a===null||b===null||a===b;
+ });
+}
+function sameRepairFacts(existing,repair){
+ const performed=parseFailureInstant(existing.repair_time),other=parseFailureInstant(repair.repair_time);
+ const compatible=!conflict(repairing(existing)?.id?.toUpperCase(),repairing(repair)?.id?.toUpperCase())&&
+  !conflict(repairing(existing)?.name?.toUpperCase(),repairing(repair)?.name?.toUpperCase())&&
+  !conflict(existing.repair_comment,repair.repair_comment)&&
+  (!existing.repair_time||!repair.repair_time||
+   (performed!==null&&other===performed)||existing.repair_time===repair.repair_time);
+ const hasEvidence=e=>Boolean(repairing(e)||e.repair_comment||e.repair_time);
+ // A common defect does not imply that two interventions are the same.
+ return compatible&&(!hasEvidence(existing)||!hasEvidence(repair)||performed!==null&&performed===other);
+}
+function complement(source,extra){
+ const original=repairing(source),witness=repairing(extra);
+ let actor=original||witness;
+ if(original&&witness){
+  actor={role:'repair_user',id:original.id||witness.id,name:original.name||witness.name,
+   name_conflict:Boolean(original.name_conflict||witness.name_conflict)};
+ }
+ return {...source,repair_time:source.repair_time||extra.repair_time,
+  repair_comment:source.repair_comment||extra.repair_comment,
+  repair_source:(original?.name||!witness?source.repair_source||source.source_view:extra.source_view),
+  actors:[...source.actors.filter(person=>person.role!=='repair_user'),...(actor?[actor]:[])]};
+}
+function relevantProcess(row){
+ const terminal=text(row.station).toUpperCase();
+ return /^A69\d{2}$/.test(terminal)||/^TAN\d+A69\d{2}\d*$/.test(terminal)||
+    /^REPAIR END$/i.test(text(row.event_group||row.provenance?.adapter?.event_group))||Boolean(row.repair_comment);
+}
+
+// A compact display joins corroborating observations without rewriting the
+// evidence or the reuse model. Other interventions retain their own row.
+export function buildReuseOperationalRows(rows){
+ const current=rows.filter(e=>e.source_view==='3028'&&primaryFault(e));
+ const history=rows.filter(e=>e.source_view==='2114'&&primaryFault(e));
+ const historyIndex=byIdentity(history),currentIndex=byIdentity(current);
+ const folded=new Set(),details=new Map();
+ for(const failure of current){
+  const candidates=matching(failure,historyIndex);
+  if(candidates.length!==1)continue;
+  const [older]=candidates;
+  if(matching(older,currentIndex).length!==1||!sameRepairFacts(failure,older))continue;
+  folded.add(older);
+  details.set(failure,{...complement(failure,older),defect_time:failure.defect_time||older.defect_time,
+   defect_type:older.defect_type,analysis_from_2114:true});
+ }
+ const faults=rows.filter(e=>primaryFault(e)&&!folded.has(e));
+ const index=byIdentity(faults.map(e=>details.get(e)||e));
+ const linked=new Map(),repairTargets=new Map();
+ for(const repair of rows.filter(e=>e.source_view==='3012')){
+  const performed=parseFailureInstant(repair.repair_time);
+  const candidates=matching(repair,index).filter(failure=>{
+   const defect=parseFailureInstant(failure.defect_time||repair.defect_time);
+   return performed===null||defect===null||performed>=defect;
+  });
+  if(candidates.length!==1)continue;
+  const [failure]=candidates;
+  repairTargets.set(repair,failure);
+  if(!linked.has(failure))linked.set(failure,[]);
+  linked.get(failure).push(repair);
+ }
+ const result=[];
+ for(const source of rows){
+  if(folded.has(source))continue;
+  const e=details.get(source)||source;
+  if(primaryFault(e)){
+   const repairs=linked.get(e)||[];
+   const [repair]=repairs;
+   if(repairs.length===1&&sameRepairFacts(e,repair)){
+    result.push({...complement(e,repair),defect_time:e.defect_time||repair.defect_time});
+   }else{
+    result.push(e);
+   }
+  }else if(e.source_view==='3012'){
+   const target=repairTargets.get(e);
+   if(!target||linked.get(target).length!==1||!sameRepairFacts(target,e)){
+    result.push({...e,linked_intervention:Boolean(target)});
+   }
+  }else if(e.source_view==='3074'||e.source_view==='3022'&&relevantProcess(e)){
+   result.push(e);
+  }
+ }
+ return result;
 }

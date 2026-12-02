@@ -8,6 +8,12 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='48112ea9e408f5dce7fe85f951616b06ed4020e0';BRANCH='work/ames-p08-generation-reconciliation-20261118'
 ALLOWED={
+ # Evidence projection and visible cells in the existing reuse table.
+ 'ames/agent/canonical.py',
+ 'ames/console-wave3-views.mjs',
+ 'ames/data/canonical.mjs',
+ 'scripts/ames-sync.test.mjs',
+ 'scripts/fixtures/reuse-timeline.mjs',
  'scripts/ames-console.test.mjs',
  'scripts/ames-trace-status.test.mjs',
  # Exact component mode scope, pinned by the installation source contract.

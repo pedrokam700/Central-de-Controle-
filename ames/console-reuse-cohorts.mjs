@@ -144,7 +144,7 @@ export function renderBoardComparisonTable(board={}, {repairs=[],operators=[],st
  const stored=failures.flatMap(e=>e.repair_evidence_3012||[]);
  return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,pcbas:[board.sn||failures[0]?.pcba_sn].filter(Boolean)},{board:true,status});
 }
-export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators}={}){
+export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators,canReadLocal=()=>true}={}){
  let selection=null,filters={};
  const all=buildReuseCohorts(snapshot),options=(key,values)=>`<select name="${key}"><option value="">${t('Todos','All')}</option>${[...new Set(values.filter(Boolean))].sort().map(v=>`<option${filters[key]===v?' selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select>`;
  function render(){
@@ -223,7 +223,7 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
   ${rowKind==='pcbas'&&r.use_basis?`<p data-pcba-reuse-proof><strong>${t('Classificação física','Physical classification')}:</strong> ${esc(boardBasisLabel(r))}${r.process_reuse_evidence?.returns.length?' · '+r.process_reuse_evidence.returns.map(x=>esc((x.dismantle_type||'2114')+' → '+(x.production_station||'3022')+' ('+formatFactoryDateTime(x.production_time)+')')).join('; '):''}</p>`:''}
   ${rowKind==='pcbas'&&r.unproven_use_context?`<p class="mes-context" data-pcba-use-limits>${t('Evidências encontradas para esta PCBA','Evidence found for this board')}: 2114 · ${r.unproven_use_context['2114_records']} ${t('registros','records')} (${r.unproven_use_context['2114_dismantlings']} ${t('desmontagens registradas','dismantling scopes')}); 3022 · ${r.unproven_use_context['3022_process_passages']} ${t('passagens','passages')} / ${r.unproven_use_context['3022_correlations']} ${t('correlações','correlations')}. ${t('Isso não permite afirmar primeiro uso nem segundo uso sem uma montagem comprovada.','These facts alone cannot establish first or second physical use.')}</p>`:''}
   ${rowKind==='pcbas'?renderBoardComparisonTable(timelineBoard(r),{operators:snapshot.process_timeline?.events||[]}):''}
-  ${rowKind==='components'&&r.binding_history?.length?`<section data-component-binding-history><h5>${t('Todos os vínculos 3074 e históricos 2114 disponíveis','All 3074 bindings and available 2114 histories')} · ${r.binding_history.length} ${t('PCBAs vinculadas/investigadas','linked/investigated boards')}</h5><p class="mes-context" data-component-at-candidate-note>${t('A tabela mostra ocorrências de falha. Reparos e passagens sem vínculo individual comprovado ficam em Evidências técnicas.','The table shows failure occurrences. Repairs and visits without an individually proven link are in Technical evidence.')}</p>
+  ${rowKind==='components'&&r.binding_history?.length?`<section data-component-binding-history><h5>${t('Todos os vínculos 3074 e históricos 2114 disponíveis','All 3074 bindings and available 2114 histories')} · ${r.binding_history.length} ${t('PCBAs vinculadas/investigadas','linked/investigated boards')}</h5><p class="mes-context" data-component-at-candidate-note>${t('Atendimentos sem associação individual e passagens AT aparecem em linhas próprias. O traço indica campo sem valor no registro exibido.','Unlinked interventions and AT visits have separate rows. A dash indicates a missing value in the displayed record.')}</p>
   <p>${t('Recorrência neste indicador = mesmo código de falha em pelo menos duas PCBAs distintas que tiveram vínculo 3074 com este SN. Repetições na mesma placa contam uma placa; associação não prova causa nem o instante de montagem.','Here recurrence means the same defect code on at least two different boards linked to this physical SN in 3074. Repetitions on one board count once; association does not prove cause or mounting time.')}</p>
   ${r.cross_board_recurrences?.length?`<p data-component-cross-board-recurrence><strong>${t('Mesma falha em PCBAs distintas','Same failure across different boards')}:</strong> ${r.cross_board_recurrences.map(group=>esc((group.defect_desc||group.defect_code)+' · '+group.pcba_count+' '+t('PCBAs','boards')+' ('+group.pcbas.join(', ')+')')).join(' · ')}</p>`:''}
   ${renderComponentComparisonTable(timelineComponent(r),{operators:snapshot.process_timeline?.events||[]})}</section>`:''}
@@ -287,21 +287,28 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
   });
   return consolidateComponentHistory(bindings);
  }
- const repairCache=new Map(),operatorCache=new Map(),loaded=new WeakSet();
+ const baseStatus=Object.fromEntries(['3074','2114'].map(view=>[view,
+  snapshot.coverage?.sources?.[view]?.status||snapshot.coverage?.datasets?.[view==='3074'?'material_reuse':'pcba_history']?.status||'unknown']));
+ const repairCache=new Map(),operatorCache=new Map(),loaded=new WeakSet(),loading=new WeakSet();
  const cached=(cache,read,board)=>{
-  if(!cache.has(board))cache.set(board,typeof read==='function'
-   ?Promise.resolve().then(()=>read({sn:board,limit:5000}))
-    .then(rows=>({rows:Array.isArray(rows)?rows:[],status:Array.isArray(rows)?'loaded':'error'}))
-    .catch(()=>({rows:[],status:'error'}))
-   :Promise.resolve({rows:[],status:'not_loaded'}));
-  return cache.get(board);
+  if(cache.has(board))return cache.get(board);
+  if(typeof read!=='function'||!canReadLocal())return {rows:[],status:'not_loaded'};
+  const request=Promise.resolve().then(()=>read({sn:board,limit:5000})).then(rows=>{
+   if(!Array.isArray(rows))throw Error('Invalid local history');
+   return {rows,status:'loaded'};
+  }).catch(()=>{
+   cache.delete(board);
+   return {rows:[],status:'error'};
+  });
+  cache.set(board,request);
+  return request;
  };
  function wireReuseHistoryTimeline(host,rows,rowKind){
   [...host.querySelectorAll('details[data-cohort-row]')].forEach((detail,index)=>detail.addEventListener('toggle',async()=>{
-   if(!detail.open||loaded.has(detail))return;
-   loaded.add(detail);
+   if(!detail.open||loaded.has(detail)||loading.has(detail))return;
    const row=rows[index],target=detail.querySelector('[data-reuse-history-timeline]');
    if(!row||!target)return;
+   loading.add(detail);
    paginateReuseHistory(target);
    const groups=rowKind==='components'?timelineComponent(row):null;
    const boards=rowKind==='components'?[...new Set(groups.map(g=>g.pcba_sn))]:[row.sn];
@@ -310,17 +317,20 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
      cached(repairCache,cachedRepairHistory,board),cached(operatorCache,cached3022Operators,board)]);
     return {board,repairs,operators};
    }));
+   loading.delete(detail);
    if(!detail.isConnected)return;
-   // Cache rows remain historical source observations. Never filter repairs by
-   // fault code or attach them to 2114; even a different repair code is visible.
-   const repairs=results.flatMap(r=>r.repairs.rows.filter(e=>boardOf(e)===r.board));
+   const localScope=rows=>rows.map(e=>snapshot.source_id&&!e.source_id&&!e.provenance?.source_id
+    ?{...e,source_id:snapshot.source_id}:e);
+   const repairs=localScope(results.flatMap(r=>r.repairs.rows.filter(e=>boardOf(e)===r.board)));
    const operators=[...(snapshot.process_timeline?.events||[]),
-    ...results.flatMap(r=>r.operators.rows.filter(e=>boardOf(e)===r.board))];
-   const status=Object.fromEntries(['3012','3022'].map(view=>{
+    ...localScope(results.flatMap(r=>r.operators.rows.filter(e=>boardOf(e)===r.board)))];
+   const status={...baseStatus,...Object.fromEntries(['3012','3022'].map(view=>{
     const source=view==='3012'?'repairs':'operators';
     return [view,results.some(r=>r[source].status==='error')?'error':
-     results.every(r=>r[source].status==='loaded')?'loaded':'not_loaded'];
-   }));
+     results.every(r=>r[source].status==='loaded')?'loaded':
+     snapshot.coverage?.sources?.[view]?.status==='not_collected'?'not_collected':'not_loaded'];
+   }))};
+   if(status['3012']==='loaded'&&status['3022']==='loaded')loaded.add(detail);
    target.outerHTML=rowKind==='components'?renderComponentComparisonTable(groups,{repairs,operators,status}):
     renderBoardComparisonTable(timelineBoard(row),{repairs,operators,status});
    paginateReuseHistory(detail.querySelector('[data-reuse-history-timeline]'));

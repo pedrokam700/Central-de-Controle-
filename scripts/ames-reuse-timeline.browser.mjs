@@ -82,9 +82,9 @@ try{
  await long.locator('[data-timeline-coverage="3012"]').waitFor({state:'attached'});
  await long.locator('[data-reuse-technical] > summary').click();
  assert.equal(await long.locator('[data-reuse-timeline-row]:visible').count(),20);
- await long.locator('[data-page-step="1"]').click();
+ await long.locator('[data-history-pages] [data-page-step="1"]').click();
  assert.equal(await long.locator('[data-reuse-timeline-row]:visible').count(),9);
- await long.locator('[data-page-step="-1"]').click();
+ await long.locator('[data-history-pages] [data-page-step="-1"]').click();
  assert.equal(await long.locator('[data-reuse-timeline-row]:visible').count(),20);
  await page.evaluate(()=>qa.show());await page.locator('[data-cohort-kind="components"][data-cohort-metric="observed"]').click();
  const component=page.locator('details[data-cohort-row]').first();await component.locator('summary').first().click();
@@ -120,6 +120,9 @@ try{
  assert.ok(!rows.some(r=>r.join(' ').includes('Operador de rotina')));
  assert.equal(await page.evaluate(()=>qa.calls.operators),1,'cached successful process read is retained during repair retry');
  assert.match(await table.innerText(),/Mesma falha/);assert.match(await table.innerText(),/Mesma família/);
+ console.log('REUSE_FIELDS_LAB '+JSON.stringify({principal_rows:rows.length,
+  filled_technician:rows.filter(r=>r[4]!=='—').length,
+  matched_repair_in_main:!!alfa,headers:headers.length}));
  await page.screenshot({path:path.join(out,'reuse-fields-after-pt.png'),fullPage:true});
  assert.deepEqual(errors,[]);
  console.log('U1b Chromium PASS: independent events, single table, PT/EN × themes, visible names/comments, cached reads, partial/error safety, multiple bound boards');

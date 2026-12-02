@@ -10,6 +10,12 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='5856eb3f0cc1dd391cf93217fd068f0a044f8ab2'
 BRANCH='work/ames-p04-windows-preflight-20261118'
 ALLOWED={
+ # Evidence projection and visible cells in the existing reuse table.
+ 'ames/agent/canonical.py',
+ 'ames/console-wave3-views.mjs',
+ 'ames/data/canonical.mjs',
+ 'scripts/ames-sync.test.mjs',
+ 'scripts/fixtures/reuse-timeline.mjs',
  'scripts/ames-console.test.mjs',
  'scripts/ames-trace-status.test.mjs',
  # Exact component mode scope, pinned by the installation source contract.

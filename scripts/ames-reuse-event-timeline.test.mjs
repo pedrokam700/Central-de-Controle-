@@ -136,14 +136,18 @@ test('historical named 3012 row resolves the same board and login; a different b
  assert.equal(timeline([a,{...a,row_key:'THIRD',repair_user_name:'Conflict'},b]),null);
 });
 
-test('sole operational rows are the three pertinent failures; source history remains expandable',()=>{
+test('the compact table retains distinct faults and relevant interventions, with routine passages only in evidence',()=>{
  const f=reuseTimelineFixture();
  f.board.history_2114=f.board.history_2114.slice(0,2);
  f.board.events=f.board.events.slice(0,1);
- const html=renderBoardComparisonTable(f.board,{repairs:f.repairs,operators:f.operators});
+ const routine={...f.operators[0],event_id:'ROUTINE',station:'A5160'};
+ const html=renderBoardComparisonTable(f.board,{repairs:f.repairs,operators:[...f.operators,routine]});
  const compact=html.split('<details data-reuse-technical>')[0];
- assert.equal((compact.match(/data-operational-failure-row/g)||[]).length,3);
- assert.doesNotMatch(compact,/Export Repair|A6900|H01/);
+ assert.equal((compact.match(/data-operational-source="(?:2114|3028)"/g)||[]).length,3);
+ assert.equal((compact.match(/data-operational-source="3012"/g)||[]).length,2);
+ assert.equal((compact.match(/data-operational-source="3022"/g)||[]).length,1);
+ assert.match(compact,/A6900/);assert.doesNotMatch(compact,/A5160|Export Repair|H01/);
+ assert.match(html,/A5160/);
  assert.match(html,/<details data-reuse-technical>/);
  assert.match(html,/data-reuse-3012-occurrence/);
 });
@@ -167,4 +171,26 @@ test('compact cells recover exact, unattached, and direct repair evidence with s
  assert.match(direct[2],/Analysis corroborated/);assert.match(direct[4],/AT-C/);
  assert.equal(rows.filter(c=>c[3].includes('15/11/2026 10:00:00')).length,1);
  assert.doesNotMatch(html,/Operador de rotina/);
+});
+
+test('an ambiguous or conflicting occurrence cannot consume independent repair records',()=>{
+ const f=reuseFieldRecoveryFixture(),[first]=f.board.history_2114;
+ const template={...f.repairs[0],repair_user:'AT-ONLY-ID',repair_user_name:null};
+ const histories=[first,{...first,record_id:'SECOND-AT-SAME-INSTANT',hist_seq:42}];
+ const cells=(history_2114,repairs)=>renderBoardComparisonTable({...f.board,history_2114},{repairs})
+  .split('<details data-reuse-technical>')[0];
+ for(const [history,candidate] of [
+  [histories,template],
+  [[first],{...template,snapshot_revision:17}],
+  [[first],{...template,line_id:'TAN10102'}],
+  [[first],{...template,repair_time:'2026-11-10 01:10:00'}],
+  [[{...first,defect_time:'2026-11-10 08:00'}],template],
+ ]){
+  const compact=cells(history,[candidate]);
+  assert.match(compact,/<tr[^>]*data-operational-source="3012"[\s\S]*?AT-ONLY-ID[\s\S]*?Sem associação individual/);
+ }
+ const sameOccurrence=[template,{...template,row_key:'SECOND-REPAIR',repair_comment:'Second intervention',repair_time:'2026-11-10 10:20:00',repair_user:'SECOND-ID'}];
+ const twoRepairs=cells([first],sameOccurrence);
+ assert.equal((twoRepairs.match(/Falha identificada · atendimento separado/g)||[]).length,2);
+ assert.doesNotMatch(twoRepairs.match(/<tr[^>]+data-operational-source="2114"[\s\S]*?<\/tr>/)[0],/AT-ONLY-ID|SECOND-ID|Second intervention/);
 });

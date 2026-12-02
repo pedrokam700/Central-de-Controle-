@@ -10,6 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = 'db3cb5b58c99bcf86c44b671280cb42f7dd31d4c'
 BRANCH = 'work/ames-lab-entry-p01-p03-p06-20261117'
 ALLOWED = {
+ # Evidence projection and visible cells in the existing reuse table.
+ 'ames/agent/canonical.py',
+ 'ames/console-wave3-views.mjs',
+ 'ames/data/canonical.mjs',
+ 'scripts/ames-sync.test.mjs',
+ 'scripts/fixtures/reuse-timeline.mjs',
  'ames/agent/process_r11.py',
  'scripts/ames-console.test.mjs',
  'scripts/ames-trace-status.test.mjs',

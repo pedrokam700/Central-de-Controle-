@@ -10,6 +10,11 @@ class Source(unittest.TestCase):
   changed=git('diff','--name-only',BASE,'HEAD').splitlines()
   # Exact reviewed deltas for owned Home/OPC tabs and session-failure recovery.
   navigation_files = {
+   'tools/ames-lab/p08_profile.json': 'b04e56e815beeb6042a22ae2419059bac92eb17729d24cb7cf8c3cdea89c1ab1',
+   'ames/data/reuse-history-timeline.mjs': 'c1b9896dd0cffbbdafb1c4cda633a315de210501e1499e0b5cb1aa147151070d',
+   'ames/data/canonical.mjs': 'f94093509f894e8aed8e5a412afcfe8f69513cf3cd464d27a480982770e1f705',
+   'ames/console-wave3-views.mjs': 'f05993355838d7bf958ef44a8ebde5cca027cb85f4e2a3e77201de7110fddf4a',
+   'ames/agent/canonical.py': '502f5ef974ddb81607eea9b30ff04a58f2b49d0ecadab5b28ab7916c9a56ce0e',
    'ames/agent/process_r11.py': '68ebe62b929982b396286938f2eae651dd7e5cb4d4c8f64a2c371d722b7f66fa',
 
    'ames/agent/partial_retry.py': '4d09332dfa9dbfbefcf76b9e617b5cc7e4ba979c16417ebe059484cda1a8b0d6',
@@ -38,8 +43,8 @@ class Source(unittest.TestCase):
    'ames/failure-group-evidence.mjs': '9ceaf2b08ca872aee9d9f041edbe47c6a8e89f2600e9ddcc3c45a275b1e50e56',
    'ames/data/reuse-cohorts.mjs': '27f34953ec8e5b4760c06b8cc36c479bff200dc36705999aa67f22c6093ac655',
    'ames/data/reuse-analysis.mjs': '046b7a9dfa4ddc428ce8dcec44e84f71af8befccb146d7db932b0726785495d5',
-   'ames/console-reuse-history-timeline.mjs': '52edd444ac6a607262b53c30b38e1d7e2e97cc62b7b08e7615eeb03fe0b699d9',
-   'ames/console-reuse-cohorts.mjs': '34e1c23a4ec7f2ea503752c19830cc9050d249c06a9e1ff6a148493474913e89',
+   'ames/console-reuse-history-timeline.mjs': 'c193b86f060831343b970caa7944b09280fb1d766dbe59c7f9c3555749d967c5',
+   'ames/console-reuse-cohorts.mjs': '859abed2e7ed2eed923547fc490548602d4e2d54e92044b3149e08641ec52dc9',
    'ames/console-reading-period.mjs': '4fcb107da0cd61c63e5215f08d64765bf65cb631b5114fb1c83549ad72c48128',
    'ames/collection-status.mjs': '493e504ead175e3b875ea2535678f826b28037ef672e1d043a2896b2df19e8ed',
    'ames/agent/store.py': 'df74d6af848f70231fbb0f36051e21931a7b1648c402f9648e2c926fc425d929',
