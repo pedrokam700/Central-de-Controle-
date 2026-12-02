@@ -135,12 +135,16 @@ export function collectionStatus(state){
       t(' de ',' of ')+(lines.length+pending.length)+t(' linhas salvas',' lines saved');
     const counts=[['summary_quantity','Produzidas','Produced'],['summary_defective_units','Unidades defeituosas','Defective units'],
       ['native_grouped_total','Agrupamento','Grouped'],['native_detail_occurrences','Ocorrências','Occurrences'],['unique_pcbas','PCBAs distintas','Distinct boards']];
+    const gridNames={summary:t('resumo','summary'),classification:t('classificação','classification'),
+      grouped:t('agrupamento','grouped'),detail:t('detalhe','detail')};
     return `${error}<div class="ames-job-head" role="status"><b>${heading}</b><span>Job ${esc(job.id)}</span></div>
       <p>${esc(formatFactoryDateTime(receipt.period_start))} → ${esc(formatFactoryDateTime(receipt.period_end))} ·
         ${t('Origem local','Local source')} ${esc(receipt.source_id||'—')} · ${esc(formatFactoryDateTime(receipt.started_at))}
         · ${receipt.instance_verified?t('Instância atual confirmada','Current instance verified'):t('Instância do recibo não confirmada','Receipt instance unverified')}</p>
       <ul>${lines.map(line=>`<li>${esc(friendlyLine(line))} · snapshot ${esc(receipt.snapshot_ids[line])}${receipt.revisions?.[line]?' / r'+esc(receipt.revisions[line].revision):''}${receipt.line_counts?.[line]?'<br><small>'+counts
         .map(([key,pt,en])=>t(pt,en)+' '+esc(receipt.line_counts[line][key]??'—')).join(' · ')+'</small>':''}
+        ${Object.keys(receipt.line_counts?.[line]?.grid_pages||{}).length?`<br><small>${t('Páginas verificadas','Verified pages')} ·
+          ${esc(Object.entries(receipt.line_counts[line].grid_pages).map(([grid,pages])=>gridNames[grid]+' '+pages).join(' · '))}</small>`:''}
         ${receipt.line_counts?.[line]?.varied_group_comment?`<br><small>${t('O texto do agrupamento variou. Uma resposta integral foi preservada.',
           'Grouped text changed. One complete response was retained.')}</small>`:''}</li>`).join('')}
       ${pending.map(line=>`<li>${esc(friendlyLine(line))} · ${esc(receipt.line_errors[line])}</li>`).join('')}</ul>

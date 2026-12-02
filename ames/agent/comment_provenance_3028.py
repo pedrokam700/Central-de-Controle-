@@ -201,7 +201,9 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
             const total=s.getTotalCount?.();
             if(!Number.isSafeInteger(total)||total<0||reported==null||Number(reported)!==total)
               return fail('total da resposta não confirmado');
-            const records=rows.map(row=>JSON.parse(JSON.stringify(row.getData?.() || row.data)));
+            const decoded=rows.map(row=>row?.getData?.() || row?.data);
+            if(decoded.some(row=>!row||typeof row!=='object'||Array.isArray(row)))return fail('registro de grade inválido');
+            const records=decoded.map(row=>JSON.parse(JSON.stringify(row)));
             resolve({records,total,scopeProof});
           }catch(e){fail('resposta inválida');}
         }});
@@ -469,6 +471,7 @@ def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
                 detail_time_evidence=captured["detail"]["time_evidence"],
                 timings=captured["timers"],
                 group_narrative_drift=captured["grouped"]["pageResults"][0]["changed_mutable_fields"],
+                grid_pages={name: captured[name]["pages"] for name in ("summary", "classification", "grouped", "detail")},
                 unique_pcbas=len({r["pcba_sn"] for r in details}),
                 extra_defect_occurrences=len(details)-units if units is not None and units <= len(details) else None,
                 grouped_matches_detail=group_count == len(details),

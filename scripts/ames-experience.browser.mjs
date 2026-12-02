@@ -19,7 +19,11 @@ const baseExtraction={...payload,source_id:'local-example',snapshot_id:'17',snap
   collected_at:'2026-10-08T18:30:00Z',summary:{...payload.summary,snapshot_id:'17',
     collected_at:'2026-10-08T18:30:00Z',period:{mode:'custom',start_at:'2026-10-08T07:00',end_at:'2026-10-08T17:00'}}};
 const extractionRows=[baseExtraction,{...baseExtraction,snapshot_revision:2,content_hash:'new-local'},
-  {...baseExtraction,source_id:'team-example',content_hash:'shared-older'}];
+  {...baseExtraction,source_id:'team-example',content_hash:'shared-older'}].map(p=>{
+   const tag=row=>({...row,source_id:p.source_id,snapshot_id:p.snapshot_id,snapshot_revision:p.snapshot_revision});
+   return {...p,datasets:Object.fromEntries(Object.entries(p.datasets).map(([key,rows])=>[key,rows.map(tag)])),
+     process_contexts:p.process_contexts?.map(tag),production_diagnostics:p.production_diagnostics?.map(tag)};
+  });
 const extractionIndex=p=>({line_id:p.line_id,source_id:p.source_id,snapshot_id:p.snapshot_id,snapshot_revision:p.snapshot_revision,
   content_hash:p.content_hash,collected_at:p.collected_at,period_start:p.summary.period.start_at,period_end:p.summary.period.end_at,
   history_source:p.source_id==='local-example'?'local':'shared'});

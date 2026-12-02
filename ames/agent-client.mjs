@@ -180,7 +180,11 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       const line_counts=Object.fromEntries((Array.isArray(raw.result?.validations)?raw.result.validations:[])
         .filter(item=>item?.ok===true&&collected?.[item.line]).map(item=>[item.line,
           {...Object.fromEntries(countFields.map(field=>[field,Number.isSafeInteger(item[field])&&item[field]>=0?item[field]:null])),
-           varied_group_comment:Array.isArray(item.group_narrative_drift)&&item.group_narrative_drift.length>0}
+           varied_group_comment:Array.isArray(item.group_narrative_drift)&&item.group_narrative_drift.length>0,
+           grid_pages:Object.fromEntries(['summary','classification','grouped','detail'].flatMap(grid=>{
+             const pages=item.grid_pages?.[grid];
+             return Number.isSafeInteger(pages)&&pages>0?[[grid,pages]]:[];
+           }))}
         ]));
       const collection_summary=transportReceipt?{
         ...transportReceipt,source_id:stored?.source_id||null,pending_lines:pending,revisions,line_counts,
