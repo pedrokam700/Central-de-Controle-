@@ -192,17 +192,16 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
             if(Object.entries(params).some(([k,v])=>!same(k,applied[k],v)||
               [requestParams,operationParams].some(p=>p&&Object.hasOwn(p,k)&&!same(k,p[k],v))))
               return fail('escopo da consulta divergiu');
-            const required=[...scopeKeys,...('prodModel' in params?['prodModel','orderId','workShift']:[])];
-            const scopeParams=requestParams||operationParams;
-            if(required.some(k=>!scopeParams||!Object.hasOwn(scopeParams,k)))
-              return fail('escopo ausente na resposta da operação');
+            const required=Object.keys(params);
+            const proves=p=>p&&required.every(key=>Object.hasOwn(p,key));
+            const scopeProof=proves(requestParams)?'request':proves(operationParams)?'operation':null;
+            if(!scopeProof)return fail('escopo ausente na resposta da operação');
             const result=op?.getResultSet?.() || op?.resultSet;
             const reported=result?.getTotal?.() ?? result?.total;
             const total=s.getTotalCount?.();
-            if(!Number.isSafeInteger(total)||total<0||(reported!=null&&Number(reported)!==total))
+            if(!Number.isSafeInteger(total)||total<0||reported==null||Number(reported)!==total)
               return fail('total da resposta não confirmado');
             const records=rows.map(row=>JSON.parse(JSON.stringify(row.getData?.() || row.data)));
-            const scopeProof=required.every(k=>requestParams&&Object.hasOwn(requestParams,k))?'request':'operation';
             resolve({records,total,scopeProof});
           }catch(e){fail('resposta inválida');}
         }});
@@ -210,28 +209,27 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
     });
   }
 
-  async function forward(name){
-    const s=stores[name],params=filters[name];
-    const first=await readPage(s,1,params,name);
-    const configuredSize=s.getPageSize?.() || s.pageSize;
-    // Some non-paginated grids return the whole population even when Ext
-    // assigns a nominal pageSize. Completeness comes from the response total.
-    const size=first.records.length===first.total
-      ? Math.max(first.total,configuredSize||1) : configuredSize;
-    if(!Number.isSafeInteger(size)||size<1)
-      throw Error('3028: '+name+' sem tamanho de página');
-    const pages=Math.max(1,Math.ceil(first.total/size));
-    const batches=[];
-    function append(batch,page){
-      const count=Math.min(size,Math.max(0,first.total-(page-1)*size));
-      if(batch.total!==first.total || batch.records.length!==count)
-        throw Error('3028: '+name+' total ou página incompleta');
+  async function captureGrid(name){
+    const store=stores[name],scope=filters[name];
+    const first=await readPage(store,1,scope,name);
+    const nativeSize=store.getPageSize?.() || store.pageSize;
+    // Some grids return a complete response despite a nominal page size.
+    const size=first.records.length===first.total ? Math.max(first.total,nativeSize||1) : nativeSize;
+    if(!Number.isSafeInteger(size)||size<1)throw Error('3028: '+name+' sem tamanho de página');
+    const pages=Math.max(1,Math.ceil(first.total/size)),batches=[first];
+    for(let page=2;page<=pages;page++){
+      const batch=await readPage(store,page,scope,name);
+      if(batch.total!==first.total)throw Error('3028: '+name+' total alterado durante a paginação');
       batches.push(batch);
     }
-    append(first,1);
-    for(let page=2;page<=pages;page++)append(await readPage(s,page,params,name),page);
     return {total:first.total,pageSize:size,batches};
   }
+  async function confirmGrid(name,pages){
+    const batches=new Array(pages);
+    for(let page=pages;page>=1;page--)batches[page-1]=await readPage(stores[name],page,filters[name],name);
+    return batches;
+  }
+
   function lineColumns(c){
     const columns=c.getColumnManager?.()?.getColumns?.() || c.columns || [];
     const result={};
@@ -245,20 +243,15 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
     return result;
   }
 
-  // Verify whole-grid generations. Each pass is a new read, including
-  // single-page grids, and the second pass reverses both store and page order.
+  // Assemble one complete population per grade. Repeat in reverse order to
+  // catch drift without relying on the summary selection or a model fallback.
   try{
     const first={},recheck={};
     let started=performance.now();
-    for(const [name] of entries)first[name]=await forward(name);
+    for(const [name] of entries)first[name]=await captureGrid(name);
     timers.forward_ms=Math.round(performance.now()-started);
     started=performance.now();
-    for(const [name,s] of [...entries].reverse()){
-      const batches=first[name].batches;
-      recheck[name]=new Array(batches.length);
-      for(let page=batches.length;page>=1;page--)
-        recheck[name][page-1]=await readPage(s,page,filters[name],name);
-    }
+    for(const [name] of [...entries].reverse())recheck[name]=await confirmGrid(name,first[name].batches.length);
     timers.recheck_ms=Math.round(performance.now()-started);
     return {lineId:cfg.lineId,baseParams:base,filters,timers,
       scope_columns:Object.fromEntries(Object.entries(components).map(([name,c])=>[name,lineColumns(c)])),
@@ -278,30 +271,68 @@ QUERY_LINE_JS = "async cfg => {" + _STORE_COMPONENTS + r"""
 """
 
 
-def _row_multiset(rows):
-    return Counter(json.dumps(row, sort_keys=True, separators=(",", ":")) for row in rows)
+# The grouped grid can display editable narrative with each aggregate bucket.
+# Only a complete, single-response grouped population can tolerate those edits.
+# Keep all other fields and compare bucket multiplicity/quantities independently.
+_GROUP_NARRATIVE = frozenset(("repairComment", "repair_comment", "Repair Comment"))
+_DIAGNOSTIC_FIELDS = _GROUP_NARRATIVE | frozenset((
+    "defectCode", "qty", "lotId", "lineId", "lineIdNew", "prodModel", "productModel",
+    "defectTime", "timeZone", "defectOper", "totalDefectQty", "fpy", "checkFpy",
+))
+
+
+def _row_multiset(rows, *, omit=frozenset()):
+    return Counter(json.dumps({k: v for k, v in row.items() if k not in omit},
+                              sort_keys=True, separators=(",", ":")) for row in rows)
+
+
+def _difference_fields(rows, other):
+    # Compute only on a changed response. Compare per-field multisets to
+    # distinguish field drift from reassigned values with the same counts.
+    missing = object()
+    changed = []
+    known = set().union(*(row.keys() for row in (*rows, *other)))
+    for key in sorted(known):
+        values = lambda records: Counter(
+            json.dumps([key in row, row.get(key)], sort_keys=True, separators=(",", ":")) for row in records)
+        if values(rows) != values(other):
+            changed.append(key if key in _DIAGNOSTIC_FIELDS else missing)
+    labels = [name for name in changed if name is not missing]
+    if any(name is missing for name in changed):
+        labels.append("outros_campos")
+    return labels or ["associação_entre_campos"]
 
 
 def _verified_grid(name, result, recheck):
     total, size, batches = result["total"], result["pageSize"], result["batches"]
     if len(batches) != max(1, (total + size - 1) // size) or len(batches) != len(recheck):
         raise ValueError(f"{name}: número de páginas não confirmado")
-    records, receipts = [], []
-    seen = set()
+    records, receipts, seen = [], [], set()
+    tolerable = _GROUP_NARRATIVE if name == "grouped" and len(batches) == 1 else frozenset()
     for page, (first, second) in enumerate(zip(batches, recheck), 1):
         count = min(size, max(0, total - (page - 1) * size))
+        if any(batch.get("scopeProof") not in ("request", "operation") for batch in (first, second)):
+            raise ValueError(f"{name}: requisição da página {page} sem escopo comprovado")
         if any(batch["total"] != total or len(batch["records"]) != count for batch in (first, second)):
             raise ValueError(f"{name}: total ou página {page} incompletos")
-        identity = _row_multiset(first["records"])
-        if identity != _row_multiset(second["records"]):
-            raise Transient3028Error(f"{name}: conteúdo divergente na releitura da página {page}")
+        rows, other = first["records"], second["records"]
+        identity = _row_multiset(rows)
+        changed = []
+        if identity != _row_multiset(other):
+            changed = _difference_fields(rows, other)
+            if not tolerable or _row_multiset(rows, omit=tolerable) != _row_multiset(other, omit=tolerable):
+                suffix = ", ".join(changed)
+                raise Transient3028Error(f"{name}: conteúdo divergente na releitura da página {page} · campos: {suffix}")
+            # Retain all values from one response. No update or union between
+            # the witnesses can move a row into another bucket/page.
         signature = frozenset(identity.items())
         if signature in seen:
             raise ValueError(f"{name}: paginação repetida sem identidade independente")
         seen.add(signature)
-        records.extend(first["records"])
+        records.extend(rows)
         receipts.append({"page":page, "count":count, "success":True,
-                         "scope_proof":[first["scopeProof"], second["scopeProof"]]})
+                         "scope_proof":[first["scopeProof"], second["scopeProof"]],
+                         "changed_mutable_fields":changed})
     return {"records":records, "total":total, "pages":len(batches), "pageSize":size, "pageResults":receipts}
 
 
@@ -423,7 +454,7 @@ def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
                 if "3028: " not in str(exc):
                     raise
                 reason = str(exc).split("3028: ", 1)[1].splitlines()[0]
-                kind = (Transient3028Error if reason.endswith((" · tempo esgotado", " · resposta indisponível"))
+                kind = (Transient3028Error if reason.endswith((" · tempo esgotado", " · resposta indisponível", " total alterado durante a paginação"))
                         else ValueError)
                 raise kind(f"3028 {line}: {reason}") from exc
             except ValueError as exc:
@@ -437,6 +468,7 @@ def collect_3028_period(*, cdp_url, ames_host, lines, start_at, end_at):
                 summary_quantity=line_metrics[0]["quantity"] if len(line_metrics)==1 else None,
                 detail_time_evidence=captured["detail"]["time_evidence"],
                 timings=captured["timers"],
+                group_narrative_drift=captured["grouped"]["pageResults"][0]["changed_mutable_fields"],
                 unique_pcbas=len({r["pcba_sn"] for r in details}),
                 extra_defect_occurrences=len(details)-units if units is not None and units <= len(details) else None,
                 grouped_matches_detail=group_count == len(details),

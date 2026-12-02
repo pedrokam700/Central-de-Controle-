@@ -179,7 +179,8 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       const countFields=['summary_quantity','summary_defective_units','native_grouped_total','native_detail_occurrences','unique_pcbas'];
       const line_counts=Object.fromEntries((Array.isArray(raw.result?.validations)?raw.result.validations:[])
         .filter(item=>item?.ok===true&&collected?.[item.line]).map(item=>[item.line,
-          Object.fromEntries(countFields.map(field=>[field,Number.isSafeInteger(item[field])&&item[field]>=0?item[field]:null]))
+          {...Object.fromEntries(countFields.map(field=>[field,Number.isSafeInteger(item[field])&&item[field]>=0?item[field]:null])),
+           varied_group_comment:Array.isArray(item.group_narrative_drift)&&item.group_narrative_drift.length>0}
         ]));
       const collection_summary=transportReceipt?{
         ...transportReceipt,source_id:stored?.source_id||null,pending_lines:pending,revisions,line_counts,

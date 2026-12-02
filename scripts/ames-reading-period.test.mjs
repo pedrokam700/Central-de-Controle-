@@ -611,3 +611,22 @@ test('extraction chooser opens the exact older local/shared revision without run
  assert.deepEqual(opened.map(e=>e.content_hash),['older','remote']);
  c.clear();
 });
+
+test('same source ID with two owners requires the exact extraction and rejects another payload',async()=>{
+ const s=createAmesStore({now:()=>now.getTime()}),first=snapshot('P','2026-10-16','previous_day');
+ const second={...first,content_hash:'second'};
+ const entries=[{...entry(first),key:'key-1',owner_uid:'owner-a',content_hash:first.content_hash},
+   {...entry(second),key:'key-2',owner_uid:'owner-b',content_hash:second.content_hash}];
+ let opened=0;
+ const c=createReadingPeriodController(s,{list:async l=>l===line?entries:[],
+   open:async()=>{opened++;return first;}});
+ await c.select('previous');
+ assert.deepEqual(s.agent().period_read.unresolved_lines,[line]);
+ assert.equal(opened,0);
+ const wanted=s.agent().period_read.revision_catalog[line].find(e=>e.content_hash==='second');
+ await c.chooseRevision(line,wanted.choice_key);
+ assert.equal(opened,1);
+ assert.equal(s.read(line).snapshot,null);
+ assert.match(s.agent().period_read.errors[0].error,/historical_identity_mismatch/);
+ c.clear();
+});

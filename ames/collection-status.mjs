@@ -140,9 +140,16 @@ export function collectionStatus(state){
         ${t('Origem local','Local source')} ${esc(receipt.source_id||'—')} · ${esc(formatFactoryDateTime(receipt.started_at))}
         · ${receipt.instance_verified?t('Instância atual confirmada','Current instance verified'):t('Instância do recibo não confirmada','Receipt instance unverified')}</p>
       <ul>${lines.map(line=>`<li>${esc(friendlyLine(line))} · snapshot ${esc(receipt.snapshot_ids[line])}${receipt.revisions?.[line]?' / r'+esc(receipt.revisions[line].revision):''}${receipt.line_counts?.[line]?'<br><small>'+counts
-        .map(([key,pt,en])=>t(pt,en)+' '+esc(receipt.line_counts[line][key]??'—')).join(' · ')+'</small>':''}</li>`).join('')}
+        .map(([key,pt,en])=>t(pt,en)+' '+esc(receipt.line_counts[line][key]??'—')).join(' · ')+'</small>':''}
+        ${receipt.line_counts?.[line]?.varied_group_comment?`<br><small>${t('O texto do agrupamento variou. Uma resposta integral foi preservada.',
+          'Grouped text changed. One complete response was retained.')}</small>`:''}</li>`).join('')}
       ${pending.map(line=>`<li>${esc(friendlyLine(line))} · ${esc(receipt.line_errors[line])}</li>`).join('')}</ul>
-      ${pending.length?`<details><summary>${t('Diagnóstico da coleta','Collection diagnostics')}</summary><button type="button" class="button secondary" data-agent-action="retry_pending"${state.submitting||state.status!=='connected'?' disabled':''}>${t('Repetir somente linhas pendentes','Retry pending lines only')}</button></details>`:''}`;
+      `;
+  }
+  if(job.kind==='analysis'&&job.status==='error'){
+    return `${error}<div class="ames-job-head" role="alert"><b>${t('Coleta encerrada sem linhas salvas','Collection ended without saving any lines')}</b><span>Job ${esc(job.id)}</span></div>
+      <p>${esc(job.message||job.error||t('Falha sem diagnóstico disponível','Failure without available diagnostics'))}</p>
+      <small>${t('Tempo decorrido','Elapsed time')}: ${esc(elapsedJobTime(job))}</small>`;
   }
   const mode=job.scope?.trace_mode||job.result?.scope?.trace_mode||'full';
   const progress=job.stage_progress||{};

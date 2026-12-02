@@ -149,7 +149,10 @@ def main():
   'native25 25 15 line_period_native_grids','native9 9 7 line_period_native_grids',
   'staleDetail rejected before publication','truncatedNative25 rejected before publication',
   'proxyOnly rejected before publication','restoreUnscoped 245 241 line_period_native_grids',
-  'transientOnce 15 11 line_period_native_grids'))
+  'transientOnce 15 11 line_period_native_grids',
+  'aggregateCommentDrift 245 15 line_period_native_grids',
+  'aggregateCountDrift rejected before publication','aggregateMultiPageDrift rejected before publication',
+  'missingResponseTotal rejected before publication'))
  record('native_3028_replay_on_extracted_candidate','PASS',checks=len(replay.splitlines()))
  run([py,'-B',ROOT/'scripts/install98/browser-component-history.py',
       LAB/'B/frontend/Central-de-Controle-/ames',LAB/'B/factory-engine'],env=replay_env,timeout=90)

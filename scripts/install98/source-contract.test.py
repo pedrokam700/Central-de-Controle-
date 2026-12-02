@@ -22,17 +22,17 @@ class Source(unittest.TestCase):
    'ames/factory-engine/core/temporal_3074.py': 'abeefbaad2d81cd56a76bbdb8107816236c065b27226a0b1a194bd06275326cd',
    'ames/console-monitor-runtime.mjs': '9fe84d42c2ae52aec5ad2f62f25dd39e4ae120aa6848c41f13797052be702509',
    'ames/console-failure-evidence.mjs': 'b14a1ee6d74a7d3c7fa504b4febd7b4e3041181d817db5839c1f836f8c1bb947',
-   'ames/reading-period-controller.mjs': '4c5c180d05d63e2965a8797691ebc388b2e93c8d1f873ec9cb791b8610e56b10',
+   'ames/reading-period-controller.mjs': '09901186a781753b2cb9cfdaa5b870042b91a2404709b7b907b6290c666c9047',
    'ames/failure-group-evidence.mjs': '9ceaf2b08ca872aee9d9f041edbe47c6a8e89f2600e9ddcc3c45a275b1e50e56',
    'ames/data/reuse-cohorts.mjs': '8952d3a52d8746fc93ad6beed1288346b37b7043acf2a9664176672eca34f9d1',
    'ames/data/reuse-analysis.mjs': '046b7a9dfa4ddc428ce8dcec44e84f71af8befccb146d7db932b0726785495d5',
    'ames/console-reuse-history-timeline.mjs': '178221676670c26e88e0bb1dab6a669f82b1b53ef5ec6b78b272d9b335d79563',
    'ames/console-reuse-cohorts.mjs': 'ca2bf2b519589687391937ea53e5618f8c6d8459f43c74ab8016d52dae9a4007',
-   'ames/console-reading-period.mjs': '0f94a101f1029ff9029906d004c4f87ba3ddeec9387f2e4868610c4c0e9493e3',
-   'ames/collection-status.mjs': 'cc2d5d2c0df83ee808a63bc6b5449486eb29eecb5903245a0870dbdcd19ed3f3',
+   'ames/console-reading-period.mjs': 'cb20b384fa01c5cd44e197f73d97dd164ecab04828d7bc3937e460aa45d7860c',
+   'ames/collection-status.mjs': '4ff5f00f6996cba1b4b861943d9094df11576db97f4cc3e3683fb9e66c238223',
    'ames/agent/store.py': 'df74d6af848f70231fbb0f36051e21931a7b1648c402f9648e2c926fc425d929',
-   'ames/agent/comment_provenance_3028.py': '0c729c0d08a95a80ff0854eafec93238973eab21f8817a0a10b2eea51813c972',
-   'ames/agent-client.mjs': '7a70c03b09e72af9f1d759df34a7d7e91c2c5bfd4e72db1bd5a3e1090ea79e77',
+   'ames/agent/comment_provenance_3028.py': '0f8d48382a63da8ed4380d0863ad7585ab103ef16759a54a4eb60f533eac8031',
+   'ames/agent-client.mjs': '7be9ab79907a819f84e7c5b3557b2aaf8cbb9b9f81d3ee1221d79582b88bfa2a',
    'ames/console-view.mjs': '4729a628a5dcb197994b48e502f5719f1d30b8da6fa1bca1575852772cc9e7dd',
    'ames/agent/ames_3012_live.py': '7b2e1cfb1905bb1d8b07a8fcabb70a5092e068c0711e8f0e322b8c71ccc4fdb3',
    'ames/agent/ames_3012_strategy.py': 'fbc70efbfc3fc8656d49052882c6d4a77768289fd5926c97ea084871f368e287',
@@ -48,6 +48,13 @@ class Source(unittest.TestCase):
   self.assertTrue(before.index('    def _send_static(')<before.index(old)<before.index('    def _send_download('))
   self.assertEqual(git('show','150c32e025e8ba440b7d20d13a4f666dfb3289ae:ames/agent/agent.py'),before.replace(old,reviewed,1))
   self.assertIn(reviewed, (ROOT/'ames/agent/agent.py').read_text())
+ def test_windows_synthetic_evidence_does_not_publish_the_candidate(self):
+  workflow=(ROOT/'.github/workflows/ames-windows-installation.yml').read_text()
+  authorization="contains(github.event.head_commit.message, '[operator-zip-authorized]')"
+  for section in ('      - name: Transport only the exact archive installed and qualified on Windows',
+                  '  qualified-delivery:'):
+   self.assertIn(authorization,workflow.split(section,1)[1].splitlines()[1])
+  self.assertIn('Preserve safe synthetic evidence',workflow)
  def test_local_history_startup_has_explicit_route_free_entry(self):
   # Native boot already proves the local app works without MES/WLAN.
   # Current entrypoints nevertheless unconditionally require the factory route.

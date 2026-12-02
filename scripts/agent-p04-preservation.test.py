@@ -37,6 +37,7 @@ ALLOWED={
  'scripts/ames-agent.test.mjs',
  'scripts/ames-performance-equivalence.test.mjs',
  'scripts/ames-reading-period.test.mjs',
+ 'scripts/ames-experience.browser.mjs',
  'scripts/ames-reuse-cohorts.test.mjs',
  'ames/console-failure-evidence.mjs',
  'ames/console-monitor-runtime.mjs',

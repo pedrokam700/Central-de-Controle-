@@ -109,6 +109,7 @@ jobs:
           python -B scripts/install98/integration.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Transport only the exact archive installed and qualified on Windows
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')
         uses: actions/upload-artifact@v4
         with:
           name: INTERNAL_WINDOWS_QUALIFIED_${{ github.sha }}
@@ -135,8 +136,9 @@ jobs:
 # User authorization: actual execution ONLY on disposable Windows with synthetic data.
 # Kernel denial is mandatory. No agent starts if isolation is unproven.
 
+  # Delivery is explicitly authorized independently of synthetic qualification.
   qualified-delivery:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[operator-zip-authorized]')
     needs: [genuine-windows, transfer-counterproof, assisted-preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 15

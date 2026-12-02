@@ -2,6 +2,7 @@ import {LINE_IDS} from './data/contract.mjs';
 import {factoryWallMinute} from './data/history.mjs';
 import {matchesReadingPeriod,matchesSavedTodayCapture} from './data/reading-period.mjs';
 import {resolveHistorySource} from './data/history-source-choice.mjs';
+import {historySharingState} from './history-source.mjs';
 
 // History is read-only. Selection is per line and source, never a global MES job.
 // Unscoped v1 keys are intentionally neither read nor migrated: they cannot
@@ -28,10 +29,15 @@ const orderEntries=(a,b)=>{
     String(b.snapshot_id||'').localeCompare(String(a.snapshot_id||''),undefined,{numeric:true});
 };
 
+// Distinct cloud publishers may share visible IDs. Include the immutable
+// transport/content identity when selecting a particular row from the index.
+const revisionKey=e=>JSON.stringify([e.history_source,e.line_id,e.source_id,e.snapshot_id,
+  e.snapshot_revision??null,e.owner_uid||null,e.key||null,e.content_hash||e.hash||null]);
+
 export function createReadingPeriodController(store,history,{changed=()=>{},preferenceScope=null,
   retryWait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
   let request=0,disposed=false;
-  const sourceOverrides=new Map(),preferredByLine=new Map();
+  const sourceOverrides=new Map(),preferredByLine=new Map(),revisionOverrides=new Map();
   const scopeKey=(period,line)=>JSON.stringify([period.mode,period.start,period.end,line]);
   const authenticatedScope=()=>{
     try{const value=typeof preferenceScope==='function'?preferenceScope():preferenceScope;
@@ -41,7 +47,7 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
   let activeSession=sessionKey();
   function reconcileSession(){
     const next=sessionKey();
-    if(next!==activeSession){request++;sourceOverrides.clear();preferredByLine.clear();activeSession=next;}
+    if(next!==activeSession){request++;sourceOverrides.clear();preferredByLine.clear();revisionOverrides.clear();activeSession=next;}
   }
   const preferredSource=line=>{reconcileSession();return preferredByLine.get(line)||safeRead(line,authenticatedScope());};
   function rememberSource(line,source_id,allowed){
@@ -61,17 +67,32 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
     const selected=store.readingPeriod();
     const alive=()=>!disposed&&request===serial&&store.periodGeneration()===generation&&sessionKey()===selectedSession;
     store.updateAgent({period_read:{status:'loading',errors:[]}});changed();
-    const errors=[],source_choices=[],unresolved=[],recovered=[];
+    const errors=[],source_choices=[],unresolved=[],recovered=[],revision_catalog={},opened_revisions={};
     const results=await Promise.allSettled(LINE_IDS.map(async line=>{
       if(!history)return;
-      const listScoped=async()=>(await history.list(line)).filter(e=>{
-        const start=factoryWallMinute(e.period_start),end=factoryWallMinute(e.period_end);
-        return start===selected.start&&end&&end>start&&(mode==='custom'?end===selected.end:end<=selected.end);
-      }).sort((a,b)=>Number(factoryWallMinute(b.period_end)===selected.end)-
-        Number(factoryWallMinute(a.period_end)===selected.end)||orderEntries(a,b));
+      const listScoped=async()=>{
+        const indexed=(await history.list(line)).flatMap(entry=>{
+          const start=factoryWallMinute(entry.period_start),end=factoryWallMinute(entry.period_end);
+          return entry.line_id===line&&entry.source_id&&entry.snapshot_id!=null&&start&&end&&end>start
+            ?[{entry,start,end}]:[];
+        });
+        revision_catalog[line]=indexed.map(({entry,start,end})=>({
+          line_id:line,source_id:entry.source_id,history_source:entry.history_source,
+          sharing:historySharingState(entry),owner_uid:entry.owner_uid||null,
+          snapshot_id:entry.snapshot_id,snapshot_revision:entry.snapshot_revision,
+          content_hash:entry.content_hash||null,
+          collected_at:entry.collected_at,period_start:start,period_end:end,choice_key:revisionKey(entry)
+        })).sort(orderEntries);
+        return indexed.filter(({start,end})=>start===selected.start&&(mode==='custom'?end===selected.end:end<=selected.end))
+          .map(({entry})=>entry).sort((a,b)=>Number(factoryWallMinute(b.period_end)===selected.end)-
+            Number(factoryWallMinute(a.period_end)===selected.end)||orderEntries(a,b));
+      };
       let entries=await listScoped();
       if(!alive())return;
-      const collectedId=collectionReceipt?.snapshot_ids?.[line];
+      const pin=mode==='custom'&&revisionOverrides.get(scopeKey(selected,line));
+      const sameJob=pin&&pin.jobId===store.agent()?.job?.id;
+      const pinned=pin&&(sameJob||!collectionReceipt&&!traceReceipt)?pin.key:null;
+      const collectedId=!pinned&&collectionReceipt?.snapshot_ids?.[line];
       const expectCollectedLocal=collectedId&&
         factoryWallMinute(collectionReceipt.period_start)===selected.start&&
         factoryWallMinute(collectionReceipt.period_end)===selected.end;
@@ -100,6 +121,15 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
           if(!alive())return;
         }
       }
+      // An explicit revision is a historical read of that immutable entry.
+      // A missing entry must not silently substitute a different revision.
+      if(pinned){
+        entries=entries.filter(e=>revisionKey(e)===pinned);
+        if(!entries.length){
+          store.clearHistoricalSnapshot?.(line,{generation});
+          throw Error('Revisão selecionada não está disponível no índice');
+        }
+      }
       if(!entries.length){
         store.clearHistoricalSnapshot?.(line,{generation});
         if(expectCollectedLocal)throw Error('Coleta local concluída, mas a nova revisão '+collectedId+' não aparece no histórico deste período; a tela não foi atualizada');
@@ -125,7 +155,7 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
       // an existing exact local snapshot. Its ID is valid only when the
       // period-filtered local index and connected agent agree; a trace from
       // another day/line/source must never retarget this reading.
-      const tracedId=traceReceipt?.snapshot_ids?.[line];
+      const tracedId=!pinned&&traceReceipt?.snapshot_ids?.[line];
       const verifiedTrace=tracedId&&sameLocalAgent()
         ?matchingJobLocal(tracedId):null;
       const verifiedRefresh=verifiedCollection||verifiedTrace;
@@ -134,6 +164,14 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
         throw Error('Coleta local concluída, mas a revisão '+collectedId+' não foi comprovada no agente deste PC; exibida como pendência, não como atualização');
       }
       const sources=[...new Set(entries.map(e=>e.source_id).filter(Boolean))];
+      // Multiple authenticated owners of the same installation ID need an
+      // explicit immutable choice. The source dropdown alone cannot decide.
+      if(!pinned&&!verifiedRefresh&&sources.some(id=>new Set(entries
+          .filter(e=>e.source_id===id&&e.owner_uid).map(e=>e.owner_uid)).size>1)){
+        unresolved.push(line);
+        store.clearHistoricalSnapshot?.(line,{generation});
+        return;
+      }
       if(sources.length>1){
         const scope=scopeKey(selected,line);
         const remembered=sourceOverrides.get(scope)||preferredSource(line);
@@ -182,7 +220,8 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
             entry.snapshot_revision==null&&Number.isSafeInteger(payload.snapshot_revision)&&payload.snapshot_revision>0;
           if(payload.line_id!==line||payload.source_id!==entry.source_id||
             String(payload.snapshot_id)!==String(entry.snapshot_id)||
-            (!materialized&&payload.snapshot_revision!==entry.snapshot_revision))
+            (!materialized&&payload.snapshot_revision!==entry.snapshot_revision)||
+            (pinned&&entry.content_hash&&payload.content_hash!==entry.content_hash))
             throw Error('historical_identity_mismatch:'+line);
           if(entry===verifiedCollection&&promised&&payload.content_hash!==promised.content_hash)
             throw Error('historical_identity_mismatch:'+line);
@@ -196,9 +235,11 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
           // partial observations remain read-only with their exact scope.
           if(mode==='today'&&store.read(line).snapshot&&!store.read(line).saved_today)return;
           store.installHistoricalSnapshot(payload,{generation,source:entry.history_source==='local'?'local':'remote'});
+          opened_revisions[line]=revisionKey(entry);
           if(verifiedRefresh===entry){
             // Keep this deliberate collection visible across Refresh reading
             // and page reload. A human can still choose the other source.
+            revisionOverrides.delete(scopeKey(selected,line));
             rememberSource(line,entry.source_id,sources);
             sourceOverrides.set(scopeKey(selected,line),entry.source_id);
           }
@@ -228,7 +269,7 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
     const exact_lines=loaded_lines.filter(line=>!fallback_lines.includes(line)&&!recovered.some(r=>r.line_id===line));
     source_choices.sort((a,b)=>LINE_IDS.indexOf(a.line_id)-LINE_IDS.indexOf(b.line_id));
     store.updateAgent({period_read:{status:errors.length||unresolved.length||recovered.length?'partial':'ready',
-      errors,source_choices,loaded_lines,exact_lines,fallback_lines,unresolved_lines:unresolved,recovered_lines:recovered}});
+      errors,source_choices,revision_catalog,opened_revisions,loaded_lines,exact_lines,fallback_lines,unresolved_lines:unresolved,recovered_lines:recovered}});
     changed();
   }
   async function chooseSource(line,source_id){
@@ -237,10 +278,19 @@ export function createReadingPeriodController(store,history,{changed=()=>{},pref
     const options=choices.find(c=>c.line_id===line)?.options||[];
     if(!period||!LINE_IDS.includes(line)||!options.some(o=>o.source_id===source_id))
       throw Error('invalid_history_source_choice');
+    revisionOverrides.delete(scopeKey(period,line));
     rememberSource(line,source_id,options.map(o=>o.source_id));
     sourceOverrides.set(scopeKey(period,line),source_id);
     return select(period.mode,period.mode==='custom'?{start:period.start,end:period.end}:{});
   }
-  return {select,chooseSource,preferredSource,rememberSource,
-    clear(){disposed=true;request++;sourceOverrides.clear();preferredByLine.clear();}};
+  async function chooseRevision(line,key){
+    reconcileSession();
+    const entry=store.agent().period_read?.revision_catalog?.[line]?.find(item=>item.choice_key===key);
+    if(disposed||!LINE_IDS.includes(line)||!entry)throw Error('invalid_history_revision_choice');
+    const period={mode:'custom',start:entry.period_start,end:entry.period_end};
+    revisionOverrides.set(scopeKey(period,line),{key:entry.choice_key,jobId:store.agent()?.job?.id});
+    return select('custom',{start:period.start,end:period.end});
+  }
+  return {select,chooseSource,chooseRevision,preferredSource,rememberSource,
+    clear(){disposed=true;request++;sourceOverrides.clear();preferredByLine.clear();revisionOverrides.clear();}};
 }

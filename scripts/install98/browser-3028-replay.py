@@ -63,7 +63,7 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity,fpy,checkFpy,start
           if(fault==='staleDetail'&&result.length>20)
             result[20].defectTime=new Date(first-86400000);
         }else{
-          result=fault==='unpagedGrouping'
+          result=['unpagedGrouping','aggregateMultiPageDrift'].includes(fault)
             ? Array.from({length:group},(_,i)=>({defectCode:'D'+i,qty:1}))
             : xf002 ? [{defectCode:'XF002',qty:xf002},{defectCode:'LAB-G',qty:group-xf002}]
             : group? [{defectCode:'A',qty:group}]:[];
@@ -76,6 +76,10 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity,fpy,checkFpy,start
         if(itemId==='grdListDetail'&&fault==='wrongRequestPage')opParams.page=page+1;
         this.total=result.length;this.currentPage=page;
         this.reads[page]=(this.reads[page]||0)+1;
+        if(itemId==='grdSum'&&this.reads[page]%2===0&&result.length){
+          if(['aggregateCommentDrift','aggregateMultiPageDrift'].includes(fault))result[0].repairComment='later LAB narrative';
+          if(fault==='aggregateCountDrift')result[0].qty++;
+        }
         const start=fault==='repeatPage'&&itemId==='grdListDetail'&&page===2?0:(page-1)*20;
         const batch=fault==='unpagedGrouping'&&itemId==='grdSum'?result:result.slice(start,start+20);
         if((fault==='unstablePage'&&page===2||fault==='unstableSingle'&&page===1)&&
@@ -84,16 +88,20 @@ FIXTURE = """({line,counts,summary,group,units,fault,quantity,fpy,checkFpy,start
         if((fault==='incomplete'||fault==='truncatedNative25')&&itemId==='grdListDetail'&&page===2)batch.pop();
         this.rows=batch.map(data=>({data}));
         const transient=fault==='transientOnce'&&itemId==='grdListDetail'&&this.reads[page]===1&&p.lineId;
-        options.callback(this.rows,{page,request:{params:opParams},resultSet:{total:this.total}},!transient);
+        const op={page,request:{params:opParams},resultSet:{total:this.total}};
+        if(itemId==='grdListDetail'&&fault==='missingResponseTotal')delete op.resultSet;
+        options.callback(this.rows,op,!transient);
       }
     };
-    const instance={itemId,store,getStore:()=>store};
+    const instance={itemId,store,getStore:()=>store,
+      getSelectionModel:()=>({select:i=>window.nativeSelections.push(i)})};
+
     grids.push(instance);return instance;
   }
   grid('grdListByConds');grid('grdListByConds2');grid('grdSum');
   const detail=grid('grdListDetail').store;
   window.Ext={ComponentManager:{all:{items:grids}},ComponentQuery:{query:()=>grids}};
-  window.requests=requests;
+  window.requests=requests;window.nativeSelections=[];
   window.byModel=scope=>Object.keys(counts).flatMap(model=>{
     const rows=[];
     detail.proxy.extraParams={...scope,prodModel:model};
@@ -153,18 +161,22 @@ def run():
             ("restoreUnscoped",second,241,["CPH2817BR"],224),
             ("transientOnce",primary(15),11,[],None),
             ("proxyOnly",primary(15),11,[],None),
+            ("aggregateCommentDrift",second,15,list(second),10),
+            ("aggregateCountDrift",primary(15),15,[],None),
+            ("aggregateMultiPageDrift",primary(48),40,[],None),
+            ("missingResponseTotal",primary(15),11,[],None),
             *((name, primary(60 if name in ("repeatPage","unstablePage","incomplete") else 15),11,[],None)
               for name in ("repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
                            "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage"))
         ]
         invalid_cases={"repeatPage","unstablePage","unstableSingle","incomplete","foreign","missingLine",
                        "foreignPeriod","foreignModel","blankUnsupported","wrongRequestPage",
-                       "truncatedNative25","staleDetail","proxyOnly"}
+                       "truncatedNative25","staleDetail","proxyOnly","aggregateCountDrift","aggregateMultiPageDrift","missingResponseTotal"}
         revisions={}
         for name,counts,group,summary,units in cases:
             if args.case and args.case != name:
                 continue
-            line={"control":"TAN10103","noL1Rate":"TAN10101"}.get(name,"TAN10102")
+            line={"control":"TAN10103","aggregateCountDrift":"TAN10103","noL1Rate":"TAN10101"}.get(name,"TAN10102")
             native25=name in ("native25","native25Revised","truncatedNative25","staleDetail")
             native9=name=="native9"
             quantity,fpy,check_fpy={
@@ -193,6 +205,10 @@ def run():
             except ValueError as exc:
                 if not invalid:
                     raise
+                if name in ("aggregateCountDrift","aggregateMultiPageDrift"):
+                    assert ("campos: qty" if name=="aggregateCountDrift" else "campos: repairComment") in str(exc)
+                if name=="missingResponseTotal":
+                    assert "total da resposta não confirmado" in str(exc)
                 if name=="staleDetail":
                     assert "horário da falha" in str(exc),exc
                 with agent.STORE.connect() as db:
@@ -213,6 +229,19 @@ def run():
             assert len(native_calls)==2*((total+19)//20)+(name=="transientOnce")
             assert all(r["prodModel"]=="" for r in native_calls)
             integral=captured["detail"]["records"]
+            if name=="aggregateCommentDrift":
+                assert validation["group_narrative_drift"]==["repairComment"]
+                assert "repairComment" not in captured["grouped"]["records"][0]
+            if name in ("control","emptySummary15"):
+                # Exact historical View/display operation from the frozen engine:
+                # when no summary row exists it never requests the details.
+                from ames_3028_live import SYNC_VISIBLE_JS
+                legacy=page.evaluate(SYNC_VISIBLE_JS,captured["baseParams"])
+                if name=="control":
+                    assert legacy["prodModel"]=="CPH2853BR,CPH2783BR" and legacy["detailCount"]==20
+                    assert page.evaluate("nativeSelections")==[0]
+                else:
+                    assert legacy["summaryCount"]==0 and page.evaluate("nativeSelections")==[]
             individual=page.evaluate("scope=>byModel(scope)",captured["filters"]["detail"])
             assert multiset(integral)==multiset(individual)
             assert max(multiset(integral).values())==(3 if native25 or native9 else 2)
