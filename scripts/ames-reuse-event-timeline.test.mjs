@@ -194,3 +194,49 @@ test('an ambiguous or conflicting occurrence cannot consume independent repair r
  assert.equal((twoRepairs.match(/Falha identificada · atendimento separado/g)||[]).length,2);
  assert.doesNotMatch(twoRepairs.match(/<tr[^>]+data-operational-source="2114"[\s\S]*?<\/tr>/)[0],/AT-ONLY-ID|SECOND-ID|Second intervention/);
 });
+
+test('known technician login is resolved across boards and lines only inside the same reuse identity domain',()=>{
+ const f=reuseFieldRecoveryFixture(),scope=f.scope,source=scope.source_id;
+ const known={...f.repairs[0],pcba_sn:'EARLIER-BOARD',line_id:'TAN10102',repair_user:'MES-LAB-AT',repair_user_name:'Técnico comprovado'};
+ const repair={...f.repairs[1],repair_user:'MES-LAB-AT'};
+ const display=(candidate,people)=>renderBoardComparisonTable(f.board,{repairs:[candidate],
+  identityNames:people,identitySource:source}).split('<details data-reuse-technical>')[0];
+ const {pcba_sn,...witness}=known;
+ const person={operator_id:witness.repair_user,operator_name:witness.repair_user_name,source_id:source,line_id:known.line_id};
+ assert.match(display(repair,[person]),/Técnico comprovado/);
+ assert.doesNotMatch(display(repair,[{...person,source_id:'FOREIGN'}]),/Técnico comprovado/);
+ assert.doesNotMatch(display(repair,[person,{...person,operator_name:'Outro nome'}]),/Técnico comprovado|Outro nome/);
+ assert.match(display({...repair,repair_user_name:'Nome direto'},[person]),/Nome direto/);
+ assert.doesNotMatch(display({...repair,source_id:'FOREIGN'},[person]),/Técnico comprovado/);
+});
+
+test('one 3028/3012 repair with name in the legacy User field is shown once even if another intervention exists',()=>{
+ const f=reuseFieldRecoveryFixture(),original=f.board.events[0];
+ const current={...original,repair_user:'Pessoa do laboratório'};
+ const same={...f.repairs[0],row_key:'MATCHED',defect_code:current.defect_code,defect_time:current.defect_time,
+  repair_time:current.repair_time,repair_comment:current.repair_comment,repair_user:'AT-SAME',repair_user_name:'Pessoa do laboratório'};
+ const distinct={...same,row_key:'DIFFERENT',repair_time:'2026-11-15 12:10:00',repair_comment:'Atendimento realmente distinto'};
+ const conflicting={...same,row_key:'CONFLICT',repair_user:'AT-DIFFERENT',repair_user_name:'Outra pessoa',repair_comment:'Comentário de outro atendimento'};
+ const html=renderBoardComparisonTable({...f.board,events:[current]},{repairs:[same,distinct,conflicting]});
+ const compact=html.split('<details data-reuse-technical>')[0];
+ const row=compact.match(/<tr[^>]*data-operational-source="3028"[\s\S]*?<\/tr>/)?.[0];
+ assert.match(row,/AT-SAME/);
+ assert.match(row,/Falha atual/);
+ assert.equal((compact.match(/Comentário direto 3028/g)||[]).length,1);
+ assert.match(compact,/Atendimento realmente distinto/);
+ assert.match(compact,/Comentário de outro atendimento/);
+ assert.match(html.split('<details data-reuse-technical>')[1],/MATCHED/);
+});
+
+test('Export Repair canonical and local copies with the same durable 3022 event collapse only in the main table',()=>{
+ const f=reuseFieldRecoveryFixture();
+ const stamp='2026-11-25T02:02:28Z';
+ const root={...f.operators[1],station:'A6900',operation_name:'Export Repair',event_id:'E-SAME',event_time:stamp,hist_seq:7};
+ const canonical={...root,record_id:'CANONICAL',raw_ref:'sqlite:canonical:event',provenance:{adapter:{operator_events:[root]}}};
+ const local={...root,raw_ref:'sqlite:legacy:event',snapshot_revision:null,event_time:'2026-11-24T23:02:28-03:00'};
+ const distinct={...local,event_id:'E-DISTINCT',hist_seq:8,raw_ref:'sqlite:legacy:distinct'};
+ const html=renderBoardComparisonTable(f.board,{operators:[canonical,local,distinct]});
+ const [compact,audit]=html.split('<details data-reuse-technical>');
+ assert.equal((compact.match(/data-operational-source="3022"/g)||[]).length,2);
+ assert.equal((audit.match(/data-source-view="3022"/g)||[]).length,3);
+});
