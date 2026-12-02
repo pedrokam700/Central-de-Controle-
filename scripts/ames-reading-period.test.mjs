@@ -585,3 +585,29 @@ test('daily history prefers exact period and newest local snapshot at the same t
  assert.deepEqual(store.agent().period_read.exact_lines,[]);
  assert.equal(store.read(line).snapshot.snapshot_id,'32');
 });
+
+test('extraction chooser opens the exact older local/shared revision without running a collection',async()=>{
+ const s=createAmesStore({now:()=>now.getTime()});
+ const local=snapshot('33','2026-10-09','custom'),older={...local,snapshot_revision:2,content_hash:'older'};
+ const latest={...local,snapshot_revision:3,content_hash:'latest'};
+ const remote={...older,source_id:'shared-workstation',content_hash:'remote'};
+ const rows=[{...entry(latest),content_hash:latest.content_hash,history_source:'local'},
+   {...entry(older),content_hash:older.content_hash,history_source:'local'},
+   {...entry(remote),content_hash:remote.content_hash}];
+ const opened=[];
+ const c=createReadingPeriodController(s,{list:async l=>l===line?rows:[],open:async e=>{
+    opened.push(e);return [latest,older,remote].find(p=>p.content_hash===e.content_hash);
+ }});
+ await c.select('previous');
+ const choices=s.agent().period_read.revision_catalog[line];
+ assert.equal(choices.length,3);
+ await c.chooseRevision(line,choices.find(e=>e.content_hash==='older').choice_key);
+ const period=s.readingPeriod();
+ assert.equal(period.mode,'custom');
+ assert.equal(s.read(line).snapshot.canonical.content_hash,'older');
+ await c.chooseRevision(line,choices.find(e=>e.content_hash==='remote').choice_key);
+ assert.deepEqual(s.readingPeriod(),period);
+ assert.equal(s.read(line).snapshot.canonical.source_id,remote.source_id);
+ assert.deepEqual(opened.map(e=>e.content_hash),['older','remote']);
+ c.clear();
+});

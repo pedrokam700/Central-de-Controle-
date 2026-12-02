@@ -79,6 +79,18 @@ class Period(unittest.TestCase):
             self.assertEqual(result["detail"]["records"], rows)
             self.assertEqual(sum(_grouped_codes(result["grouped"]["records"]).values()), quantity)
 
+    def test_one_page_aggregate_comment_change_preserves_complete_populations(self):
+        cap = capture(grouping=[{"defectCode":"A", "qty":3, "repairComment":"earlier"},
+                                {"defectCode":"A", "qty":3, "repairComment":"another bucket"}],
+                      details=[detail("A"), detail("A"), detail("B")])
+        cap["recheck"]["grouped"][0]["records"][0]["repairComment"] = "edited later"
+        checked = _checked_capture(cap, LINE, SCOPE)
+        self.assertEqual(_grouped_codes(checked["grouped"]["records"]), {"A":6})
+        self.assertEqual(len(checked["grouped"]["records"]), 2)
+        self.assertEqual(len(checked["detail"]["records"]), 3)
+        self.assertEqual(checked["grouped"]["records"], cap["first"]["grouped"]["batches"][0]["records"])
+        self.assertEqual(checked["grouped"]["pageResults"][0]["changed_mutable_fields"], ["repairComment"])
+
     def test_summary_model_omission_does_not_exclude_a_detail_model(self):
         result = _checked_capture(capture(summary=[dict(prodModel="M1")],
                                          details=[detail("A"),detail("B","M2")]), LINE, SCOPE)

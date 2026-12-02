@@ -300,7 +300,7 @@ test('a terminal partial job exposes its sanitized reason and retries by authent
  const html=collectionStatus(h.store.agent());
  assert.match(html,/Concluída parcialmente — 2 de 3 linhas salvas/);
  assert.match(html,/Linha 2.*agrupado=11, detalhe=15/);
- assert.match(html,/<details><summary>Diagnóstico da coleta<\/summary>/);
+ assert.doesNotMatch(html,/data-agent-action="retry_pending"/);
  assert.doesNotMatch(html,/99%|<progress/);
  await h.client.collect('retry_pending',{});
  const last=h.calls.filter(c=>c.key==='runs').at(-1).body;
@@ -324,4 +324,13 @@ test('a 3028 receipt from another instance stays historic despite the same datab
  assert.equal(h.store.agent().job.collection_receipt.revisions[line].revision,1);
  assert.equal(h.store.agent().job.collection_summary.instance_verified,true);
  h.client.clear();
+});
+
+test('3028 encerrada sem linha salva mostra falha terminal em vez de 12% estimados',async()=>{
+ const {collectionStatus}=await import('../ames/collection-status.mjs');
+ const html=collectionStatus({job:{id:'terminal',kind:'analysis',status:'error',stage:'error',progress:12,
+   message:'3028 TAN10102: agrupamento sem confirmação'}});
+ assert.match(html,/Coleta encerrada sem linhas salvas/);
+ assert.match(html,/agrupamento sem confirmação/);
+ assert.doesNotMatch(html,/12%|data-agent-action="retry_pending"/);
 });
