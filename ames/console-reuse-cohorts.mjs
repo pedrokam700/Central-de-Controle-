@@ -19,7 +19,10 @@ const metricLabel=(kind,key)=>kind==='pcbas'?({
  known_mountings:t('Componentes com usos físicos 3074 conhecidos','Components with known 3074 physical uses'),
  known_reused_mountings:t('Componentes com 2+ usos físicos 3074','Components with 2+ physical 3074 uses'),
  prior_failure:t('Componentes em PCBAs com falha histórica','Components on boards with historical failure'),
- same_failure:t('Componentes com a mesma falha da ocorrência atual','Components with the same failure as the current occurrence')
+ same_failure:t('Componentes com a mesma falha no histórico','Components with the same failure in history'),
+ same_family:t('Componentes com falha da mesma família','Components with a defect in the same family'),
+ same_failure_temporal:t('Mesma falha com anterioridade comprovada','Exact failure with proven earlier occurrence'),
+ same_failure_unproven:t('Mesma falha com ordem indeterminada','Exact failure with unproven order')
 }[key]||labels()[key]);
 const boardBasisLabel=r=>r.use_basis==='3074_OWN_PCBA_CYCLES'
  ?t('Ciclos próprios observados na 3074','Observed own 3074 mounting cycles')
@@ -37,7 +40,7 @@ const boardBasisLabel=r=>r.use_basis==='3074_OWN_PCBA_CYCLES'
 // Keep exactly one first/second+/unknown partition for BOTH physical populations.
 // A component's association with a defective board remains in its detail; it
 // must not replace the missing first-use population in the overview.
-export const reuseOverviewMetrics={pcbas:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','unknown_use'],components:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','unknown_use']};
+export const reuseOverviewMetrics={pcbas:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','unknown_use'],components:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','same_family','same_failure_temporal','same_failure_unproven','unknown_use']};
 // Display one fault per PCBA and exact MES failure identity, but retain every
 // underlying 2114 Hist Seq / 3028 occurrence in the expandable evidence.
 // Each 2114 Hist Seq or 3028 occurrence gets its own historical row.
@@ -247,10 +250,28 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
    const rawCurrent=displayCurrent.get(binding.pcba_sn)||[];
    const failures=rawHistory.length||rawCurrent.length
     ?[...rawHistory.map(h=>({...h,source_view:'2114'})),...rawCurrent.map(h=>({...h,source_view:'3028'}))]:binding.failures.map(f=>({...f}));
+   const byRecord=new Map();
+   for(const relation of row.historical_failure_relations||[]){
+    if(relation.pcba_sn!==binding.pcba_sn)continue;
+    const key=JSON.stringify([relation.record_id,relation.hist_seq,relation.defect_code,relation.defect_time||null]);
+    const previous=byRecord.get(key);
+    const rank=r=>((r.chronology.startsWith('prior_')?2:r.previous_binding&&r.chronology==='undetermined'?1:0)*4)+
+      ['UNKNOWN','OTHER','SIMILAR','EXACT'].indexOf(r.classification);
+    if(!previous||rank(relation)>rank(previous))byRecord.set(key,relation);
+   }
    for(const failure of failures){
     const recurrence=(row.cross_board_recurrences||[]).find(g=>
      g.pcbas.includes(binding.pcba_sn)&&compareFailures(g.defect_code,g.defect_desc,failure.defect_code,failure.defect_desc).classification==='EXACT');
     if(recurrence)failure.recurrence_pcba_count=recurrence.pcba_count;
+    if(failure.source_view==='2114'){
+     const rawSeq=failure.hist_seq??failure['Defect Hist Seq'],seq=rawSeq==null||rawSeq===''?null:Number(rawSeq);
+     const relation=byRecord.get(JSON.stringify([failure.record_id||null,seq,failure.defect_code||failure['Defect Code'],failure.defect_time||failure['Defect Time']||null]));
+     if(relation){
+      failure.current_comparison=relation.classification;
+      failure.comparison_chronology=relation.chronology;
+      failure.mounted_at_historical_failure=relation.mounted_at_historical_failure;
+     }
+    }
     if(failure.source_view==='3028'){
      const explicit=row.current_failure_relations?.find(r=>r.event.pcba_sn===failure.pcba_sn&&
        ((failure.occurrence_id&&r.event.occurrence_id===failure.occurrence_id)||

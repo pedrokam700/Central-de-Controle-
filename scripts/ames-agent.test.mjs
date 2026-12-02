@@ -334,3 +334,19 @@ test('3028 encerrada sem linha salva mostra falha terminal em vez de 12% estimad
  assert.match(html,/agrupamento sem confirmação/);
  assert.doesNotMatch(html,/12%|data-agent-action="retry_pending"/);
 });
+
+test('terminal trace distinguishes preserved sources, counted gaps and unknown quantities',async()=>{
+ const {collectionStatus}=await import('../ames/collection-status.mjs');
+ const job={id:'recover',kind:'deep_trace',status:'done',stage:'partial',progress:100,
+   scope:{trace_mode:'full',include_3012:true},result:{
+   stages:{3074:'preserved',2114:'preserved',3022:'partial',3012:'error'},
+   recovery:{pending:{3022:2,3012:null}}}};
+ const html=collectionStatus({job},{continuation:true});
+ assert.match(html,/Encerrada com pendências/);assert.match(html,/Preservada/);
+ assert.match(html,/3022 · 2 pendentes/);assert.match(html,/3012 · quantidade a confirmar/);
+ assert.match(html,/data-trace-continue/);assert.doesNotMatch(html,/Aguardando|100%|3074: Preservada/);
+ assert.doesNotMatch(collectionStatus({job}),/data-trace-continue/);
+ job.result.stages={3074:'preserved',2114:'preserved',3022:'done',3012:'done'};
+ job.result.recovery.pending={};
+ assert.doesNotMatch(collectionStatus({job},{continuation:true}),/data-trace-continue|Cobertura não comprovada/);
+});

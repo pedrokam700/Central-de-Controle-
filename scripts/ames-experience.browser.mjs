@@ -39,7 +39,20 @@ document.querySelector('#mesConsoleView')?.classList.remove('hidden');
 document.querySelector('#accountScreen').classList.add('hidden');
 document.querySelector('[data-page=home]')?.addEventListener('click',()=>{document.querySelector('#mesConsole').hidden=true;});
 installLoginReturn(document,location);
-window.qa={mount,store,requests,extractions(value){showExtractionFixture=value;},lang(value){locale=value;document.documentElement.lang=value;view.render();},agent(value){available=value;mount();},theme(dark){document.body.classList.toggle('dark',dark);document.documentElement.classList.toggle('dark',dark);}};mount();
+function simulateInterruptedTrace(){
+ const saved=extractionRows[0],period=saved.summary.period;
+ const token=store.selectReadingPeriod('custom',{start:period.start_at,end:period.end_at});
+ store.installHistoricalSnapshot(saved,{source:'local',generation:token});
+ const target={source_id:saved.source_id,snapshot_id:saved.snapshot_id,
+   snapshot_revision:saved.snapshot_revision,content_hash:saved.content_hash,period};
+ store.updateAgent({status:'connected',capabilities:{source_id:saved.source_id},
+  job:{id:'LAB-interruption',kind:'deep_trace',status:'error',stage:'error',message:'LAB 3022',
+   result:{stages:{3074:'preserved',2114:'preserved',3022:'partial'},
+    recovery:{pending:{3022:2},snapshot_targets:{TAN10101:target},
+      scope:{lines:['TAN10101'],trace_mode:'full',include_3012:false,defect_codes:[]}}}}});
+ view.render();
+}
+window.qa={mount,store,requests,simulateInterruptedTrace,extractions(value){showExtractionFixture=value;},lang(value){locale=value;document.documentElement.lang=value;view.render();},agent(value){available=value;mount();},theme(dark){document.body.classList.toggle('dark',dark);document.documentElement.classList.toggle('dark',dark);}};mount();
 `;
 const html=fs.readFileSync('index.html','utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'')+'<script type="module" src="/Central-de-Controle-/qa.mjs"></script>';
 const root=process.cwd(),server=http.createServer((req,res)=>{
@@ -137,6 +150,15 @@ try{
   fs.writeFileSync(path.join(out,'preparation-text.txt'),preparationText);
   assert.doesNotMatch(preparationText,/[áàãâéêíóôõúç]|\b(?:dedicado|Verificando|Pendente)\b/);
   assert.equal(await page.locator('[data-preparation]').getByText('Ready for testing',{exact:true}).count(),0);
+  await page.evaluate(()=>qa.simulateInterruptedTrace());
+  await page.locator('[data-console-view=trace]').click();
+  const trace=page.locator('[data-console-pane=trace]');
+  assert.equal(await trace.locator('[name=repair_partials],[name=force_new_run]').count(),0);
+  await trace.locator('[data-trace-continue]').waitFor({timeout:8000});
+  assert.match(await trace.locator('[data-trace-status]').innerText(),/3022 · 2 pending/);
+  await trace.locator('[name=trace_mode][value=reuse_only]').check();
+  assert.equal(await trace.locator('[data-trace-continue]').count(),0,'changing scope invalidates recovery');
+  assert.equal(await page.evaluate(()=>qa.requests.filter(r=>r.method==='POST').length),0);
   await page.setViewportSize({width:390,height:844});await page.locator('[data-console-menu]').click();await page.locator('[data-console-view=top3]').click();assert.equal(await page.locator('[data-console-menu]').getAttribute('aria-expanded'),'false');
   await page.waitForFunction(()=>document.querySelector('.ames-legacy-sidebar').getBoundingClientRect().right<=0);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

@@ -355,7 +355,7 @@ def seed_verified_3074_checkpoint(flow, path, source_path, parser_result, record
     return seeded
 
 
-def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], source_key: str, work_dir: str | Path, line_callback=None, event_callback=None, max_pcbas=0, shared_query_memo=None, performance="balanced", seed_3074_items=None) -> Dict[str, Any]:
+def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], source_key: str, work_dir: str | Path, line_callback=None, event_callback=None, max_pcbas=0, shared_query_memo=None, performance="balanced", seed_3074_items=None, seed_2114_items=None) -> Dict[str, Any]:
     """Run the validated V0.16 3074 -> 2114 pipeline from records already collected by live 3028.
 
     This avoids requiring a manual 3028 Excel export.  The tiny JSON source file is
@@ -406,8 +406,9 @@ def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], sourc
         "unique_pcbas": list(dict.fromkeys(str(r.get("pcba_sn") or "").strip() for r in normalized)),
         "records": normalized,
     }
-    checkpoint_3074 = work_dir / f"V020_3074_CHECKPOINT_{digest[:12]}.json"
-    checkpoint_2114 = work_dir / f"V020_2114_CHECKPOINT_{digest[:12]}.json"
+    scoped_digest = hashlib.sha256(f"{source_key}\0{digest}".encode("utf-8")).hexdigest()[:20]
+    checkpoint_3074 = work_dir / f"V020_3074_CHECKPOINT_{scoped_digest}.json"
+    checkpoint_2114 = work_dir / f"V020_2114_CHECKPOINT_{scoped_digest}.json"
 
     seeded_count = seed_verified_3074_checkpoint(
         fluxo3074_mod, checkpoint_3074, source_path, parser_result,
@@ -500,7 +501,8 @@ def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], sourc
         result_2114 = fluxo2114_mod.executar_fluxo_2114(
             result_3074, tela2114, source_sha256=result_3074.get("source_sha256", digest),
             checkpoint_path=checkpoint_2114, progress=hist_progress, pause_s=pause_2114,
-            include_current=True,
+            include_current=True, seed_result={'pcbas':list((seed_2114_items or {}).values())},
+            refresh_completed_batch=not bool(seed_2114_items),
         )
         if event_callback:
             done_2114 = int(result_2114.get("requested_pcba_count") or len(result_2114.get("pcbas") or []))

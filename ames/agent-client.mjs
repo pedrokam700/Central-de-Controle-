@@ -471,6 +471,7 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
         }
         if(value.repair_partials===true)body.repair_partials=true;
         if(value.force_new_run===true)body.force_new_run=true;
+        if(typeof value.continuation_job_id==='string'&&value.continuation_job_id)body.continuation_job_id=value.continuation_job_id;
       }
       else if(type==='retry_pending'){
         const job=store.agent().job;
@@ -534,6 +535,11 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       const configPatch=name==='config'?publicConfig(result):name==='setup'?publicConfig(result?.config||result):undefined;
       publish({auxiliary:{name,result,line},resultSource:'auxiliary',...(configPatch?{config:configPatch}:{})});if(['repairs','import'].includes(name))await refresh();return result;
     }),
+    async tracePending(){
+      check();
+      const result=await request('/deep-trace/pending');
+      return Array.isArray(result?.jobs)?result.jobs:[];
+    },
     // Read-only local SQLite history: no A-MES automation, snapshot write or
     // 3012 collection is started when the operator opens a reuse detail.
     cachedRepairHistory:async({sn='',line='',start_at='',limit=5000}={})=>{

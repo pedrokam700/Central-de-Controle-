@@ -357,3 +357,18 @@ test('a single matching earlier linked board counts once, with clock and mountin
  assert.equal(row.historical_failure_relations.find(r=>r.record_id==='mirror').chronology,'possible_mirror');
  assert.equal(row.historical_failure_relations.find(r=>r.record_id==='family').classification,'SIMILAR');
 });
+
+test('same-board return requires an anchored 2114 sequence and refuses an explicit future clock',()=>{
+ const s=fixture();s.insights=null;
+ s.material_trace.records[0].material_use_index=2;
+ s.pcba_history.records=[
+  {pcba_sn:'P1',record_id:'old',hist_seq:0,defect_code:'D1'},
+  {pcba_sn:'P1',record_id:'anchor',hist_seq:2,defect_code:'D1',defect_key:'K1'},
+  {pcba_sn:'P1',record_id:'bad',hist_seq:1,defect_code:'D1',defect_time:'2026-10-20 11:00'},
+  {pcba_sn:'OLD',record_id:'unrelated',hist_seq:0,defect_code:'CAMERA',defect_desc:'Front camera'}
+ ];
+ const model=buildReuseCohorts(s).components;
+ assert.equal(model.counts.same_failure_temporal,1);
+ assert.deepEqual(model.rows[0].historical_failure_relations.map(r=>[r.record_id,r.chronology]),[
+  ['unrelated','undetermined'],['old','prior_sequence'],['anchor','possible_mirror'],['bad','later']]);
+});

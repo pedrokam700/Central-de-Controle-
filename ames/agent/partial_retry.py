@@ -136,6 +136,47 @@ def verified_3022_items(captures, wanted=None):
     return verified
 
 
+def verified_2114_items(captures):
+    """Individual 2114 responses survive a different subset's checkpoint."""
+    verified = {}
+    for envelope in captures:
+        if envelope.get('source_view') != '2114':
+            continue
+        for item in (envelope.get('result') or {}).get('pcbas') or []:
+            if not isinstance(item, dict) or not _complete(item.get('status')):
+                continue
+            sn = str(item.get('pcba_sn') or '').strip()
+            result = item.get('result')
+            if sn and isinstance(result, dict) and not _bad_page(result):
+                verified[sn] = item
+    return verified
+
+
+def locally_processed_3022(captures, verified, records):
+    """Reuse identical raw responses only for occurrences already projected."""
+    wanted = {}
+    for record in records:
+        sn = str(record.get('pcba_sn') or '').strip()
+        wanted.setdefault(sn, set()).add(str(record.get('defect_key') or ''))
+    projected = {}
+    for envelope in captures:
+        if envelope.get('source_view') != '3022':
+            continue
+        result = envelope.get('result') or {}
+        if result.get('source') != '3022' or result.get('checkpoint_kind') not in (None, 'per_pcba_projected_v1'):
+            continue
+        for item in result.get('pcbas') or []:
+            if not isinstance(item, dict) or not _complete(item.get('status')):
+                continue
+            sn = str(item.get('pcba_sn') or '').strip()
+            identity = item.get('response_identity')
+            keys = item.get('occurrence_keys')
+            if (identity and identity == (verified.get(sn) or {}).get('response_identity')
+                    and isinstance(keys, list) and all(isinstance(key, str) for key in keys)):
+                projected.setdefault(sn, set()).update(keys)
+    return {sn for sn, keys in wanted.items() if '' not in keys and keys <= projected.get(sn, set())}
+
+
 def pending_pcbas(base_sns, captures):
     """Return per-view pending lists, preserving earlier independently good SNs.
 
@@ -194,7 +235,7 @@ def pending_pcbas(base_sns, captures):
                 failed_related_history - recovered_related_history)}
 
 
-def load_captures(store, snapshot_id, line):
+def load_captures(store, snapshot_id, line, *, target=None):
     """Read only recorded captures belonging to this exact local line/snapshot."""
     with store.connect() as con:
         owner = con.execute("SELECT value FROM schema_meta WHERE key='ames_source_id'").fetchone()[0]
@@ -214,7 +255,13 @@ def load_captures(store, snapshot_id, line):
                 and str(doc.get('snapshot_id')) == str(snapshot_id)
                 and doc.get('source_id') in (None, owner)
                 and isinstance(doc.get('result'), dict)):
-            parent = parents.get(doc.get('parent_snapshot_revision'))
+            parent_revision = doc.get('parent_snapshot_revision')
+            if target and (doc.get('source_id') != target.get('source_id')
+                           or doc.get('period') != target.get('period')
+                           or type(parent_revision) is not int
+                           or parent_revision > target.get('snapshot_revision', 0)):
+                continue
+            parent = parents.get(parent_revision)
             if doc.get('parent_snapshot_revision') is not None and (not parent
                     or doc.get('parent_content_hash') not in (None, parent['content_hash'])
                     or doc.get('period') is not None and doc['period'] != parent['summary']['period']):

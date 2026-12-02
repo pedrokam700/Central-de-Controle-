@@ -117,7 +117,7 @@ test('agent client asks SN with 3022 and exposes full/process-only/reuse-only tr
   assert.match(source,/body\.include_3012=value\.trace_mode==='history_only'/);
   const view=fs.readFileSync('ames/console-specialized-views.mjs','utf8');
   assert.match(view,/<input type="checkbox" name="include_3012"/);
-  assert.match(view,/include_3012:data\.has\('include_3012'\)/);
+  assert.match(view,/include_3012:mode==='history_only'\|\|\(\[.*?\]\.includes\(mode\)&&data\.has\('include_3012'\)\)/);
 });
 
 test('trace progress excludes unrequested 3012 and does not falsely warn on its not_run stage', () => {

@@ -62,7 +62,8 @@ test('job done never hides missing 3074 when stage progress still says 100%',()=
   assert.match(html,/3074: Falhou/);
   assert.match(html,/3022: Parcial/);
   assert.match(html,/data-trace-source-stage="3074"/);
-  assert.match(html,/value="100"/,'progress alone is not completeness');
+  assert.match(html,/Encerrada com pendências/);
+  assert.doesNotMatch(html,/value="100"/,'historical progress is separate from terminal coverage');
   assert.doesNotMatch(html,/3074: Completa/);
 });
 

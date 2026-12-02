@@ -4,7 +4,7 @@ import {escapeHtml as esc} from './evidence-view.mjs';
 const sourceState=value=>String(value||'').trim().toUpperCase();
 const t=(pt,en)=>typeof document!=='undefined'&&document.documentElement?.lang?.startsWith('en')?en:pt;
 const SOURCE_PROOF=Object.freeze({
-  done:['Completa','Complete'],partial:['Parcial','Partial'],
+  done:['Completa','Complete'],preserved:['Preservada','Preserved'],pending:['Pendente','Pending'],partial:['Parcial','Partial'],
   error:['Falhou','Failed'],not_run:['Não coletada','Not collected'],
 });
 const sourceProofLabel=value=>{
@@ -18,7 +18,9 @@ const pair=(a,b)=>a!=null&&b!=null&&b>0?`${a}/${b}`:'';
 export function liveTraceFeed(job={}){
   if(!['deep_trace','trace','deep'].includes(String(job.kind||'')))return '';
   const rows=Array.isArray(job.live_events)?job.live_events.slice(-12).reverse():[];
-  const status=String(job.status||'').toLowerCase();
+  const proof=job.result?.stages;
+  const incomplete=proof&&Object.values(proof).some(value=>['pending','partial','error'].includes(value));
+  const status=String(job.stage==='partial'||(job.status==='done'&&incomplete)?'partial':job.status||'').toLowerCase();
   const busy=['queued','running','starting','in_progress'].includes(status);
   const heading=busy?'Rastreando ao vivo':status==='done'?'Últimas etapas da execução':status==='error'?'Execução interrompida':'Últimas evidências da execução';
   return `<section class="ames-live-feed" data-trace-live-feed aria-label="Evolução da rastreabilidade">
@@ -124,7 +126,7 @@ export function elapsedJobTime(job={},clockMs=Date.now()){
     `${minutes}min ${String(remaining).padStart(2,'0')}s`;
 }
 
-export function collectionStatus(state){
+export function collectionStatus(state,{continuation=false}={}){
   const job=state.job;
   const error=state.error?`<div role="alert" class="notice warn">${esc(state.error)}</div>`:'';
   if(state.submitting)return error+'<p role="status">Iniciando rastreabilidade...</p>';
@@ -165,10 +167,13 @@ export function collectionStatus(state){
   const has3012=mode==='history_only'||include3012===true||
     (include3012==null&&['full','reuse_only'].includes(mode));
   const stages=job.kind!=='deep_trace'?Object.keys(progress):mode==='history_only'?['3012']:mode==='process_only'?['3022']:mode==='reuse_only'?(has3012?['3074','2114','3012']:['3074','2114']):has3012?['3074','2114','3022','3012']:['3074','2114','3022'];
-  const completedTrace=job.kind==='deep_trace'&&job.status==='done';
+  const completedTrace=job.kind==='deep_trace'&&['done','error','cancelled','skipped'].includes(job.status);
   const sourceStages=job.result?.stages||{};
-  const unverified=completedTrace?stages.filter(stage=>sourceStages[stage]!=='done'):[];
-  const sourceWarning=unverified.length?`<div class="notice warn" data-trace-source-coverage role="status"><b>${t('Cobertura não comprovada','Coverage not verified')}</b> · ${unverified.map(stage=>`${esc(stage)}: ${esc(sourceProofLabel(sourceStages[stage]))}`).join(' · ')}. ${t('Job finalizado não significa fontes completas.','Finished job does not mean complete sources.')}</div>`:'';
+  const pending=job.result?.recovery?.pending||{};
+  const unverified=completedTrace?stages.filter(stage=>Object.hasOwn(pending,stage)||!['done','preserved'].includes(sourceStages[stage])):[];
+  const continuationAction=continuation&&unverified.length?`<p><button type="button" class="button primary" data-trace-continue>${t('Concluir coleta pendente','Finish pending collection')}</button>
+    <small>${unverified.map(stage=>esc(stage)+' · '+(Number.isSafeInteger(pending[stage])?pending[stage]+' '+t('pendentes','pending'):t('quantidade a confirmar','count unverified'))).join(' · ')}</small></p>`:'';
+  const sourceWarning=unverified.length?`<div class="notice warn" data-trace-source-coverage role="status"><b>${t('Cobertura não comprovada','Coverage not verified')}</b> · ${unverified.map(stage=>`${esc(stage)}: ${esc(sourceProofLabel(sourceStages[stage]||(Object.hasOwn(pending,stage)?'pending':null)))}`).join(' · ')}. ${t('Job finalizado não significa fontes completas.','Finished job does not mean complete sources.')}</div>`:'';
   const resumeNotice=job.scope?.resumed_from_job?`<div class="notice warn" data-trace-recovery-active><b>${t('Recuperação seletiva automática','Automatic selective recovery')}</b> · ${t('job anterior','previous job')} ${esc(job.scope.resumed_from_job)}. ${t('Lê apenas lacunas verificadas na mesma revisão de origem; dados já comprovados são preservados.','Reads only verified gaps from the same source revision; previously proven data is preserved.')}</div>`:'';
   const failures3012=completedTrace?Object.entries(result||{}).flatMap(([line,row])=>(Array.isArray(row?.['3012']?.failed)?row['3012'].failed:[]).map(f=>({line,...f}))):[];
   const periodWarning=failures3012.length?`<div class="notice warn" data-trace-3012-failures role="alert"><b>3012 ${t('interrompida — histórico não coberto até hoje','interrupted — history not covered through today')}</b> · ${esc(failures3012.length)} ${t('consulta(s) com erro','query failure(s)')}. ${failures3012.slice(0,2).map(f=>`<p>${esc(f.line)} · ${esc(f.sn)} · ${esc(f.error||'sem diagnóstico')}</p>`).join('')}${failures3012.length>2?`<small>+${failures3012.length-2} ${t('erro(s) no resultado detalhado','additional errors in details')}</small>`:''}</div>`:'';
@@ -176,11 +181,13 @@ export function collectionStatus(state){
   const overall=job.status==='done'?100:Math.min(terminal?100:99,Math.max(0,Math.round(Number(job.progress)||0)));
   const mesWait=job.status==='queued'||job.mes_state==='waiting_mes'
     ?`<div class="notice warn" data-mes-waiting role="status">${t('Aguardando a sessão A-MES ficar livre. O job está na fila; isso não significa que uma PCBA esteja sendo consultada neste momento.','Waiting for the A-MES session. This job is queued, not currently querying a board.')}</div>`:'';
-  return `${error}${mesWait}<div class="ames-job-head"><b>Job ${esc(job.id)}</b><span>${esc(job.status)}</span></div><p>${esc(job.message||job.error||'Aguardando execução.')}</p>
-    <section class="ames-overall-progress" data-trace-overall-progress><div class="ames-overall-progress-head"><strong>${t('Progresso geral estimado','Estimated overall progress')} · ${overall}%</strong><span>${t('Tempo decorrido','Elapsed time')}: <b data-trace-elapsed>${esc(elapsedJobTime(job))}</b></span></div><progress max="100" value="${overall}" aria-label="${t('Progresso geral da coleta','Overall collection progress')}"></progress><small>${t('Progresso das etapas, não porcentagem de dados comprovados nem previsão de tempo restante.','Stage progress, not a verified-data percentage or remaining-time estimate.')}</small></section>
-    ${resumeNotice}${sourceWarning}${periodWarning}
+  const statusLabel=completedTrace?(unverified.length?t('Encerrada com pendências','Ended with pending sources'):
+    t('Encerrada','Ended')):job.status;
+  return `${error}${mesWait}<div class="ames-job-head"><b>Job ${esc(job.id)}</b><span>${esc(statusLabel)}</span></div><p>${esc(job.message||job.error||(completedTrace?statusLabel:'Aguardando execução.'))}</p>
+    ${completedTrace?'':`    <section class="ames-overall-progress" data-trace-overall-progress><div class="ames-overall-progress-head"><strong>${t('Progresso geral estimado','Estimated overall progress')} · ${overall}%</strong><span>${t('Tempo decorrido','Elapsed time')}: <b data-trace-elapsed>${esc(elapsedJobTime(job))}</b></span></div><progress max="100" value="${overall}" aria-label="${t('Progresso geral da coleta','Overall collection progress')}"></progress><small>${t('Progresso das etapas, não porcentagem de dados comprovados nem previsão de tempo restante.','Stage progress, not a verified-data percentage or remaining-time estimate.')}</small></section>`}
+    ${resumeNotice}${sourceWarning}${periodWarning}${continuationAction}
     ${job.kind==='deep_trace'?`<p>${stages.join(' → ')}</p>`:''}
-    <div class="ames-progress-list">${stages.map(stage=>{const p=progress[stage];const disabled=stage==='3012'&&job.scope?.include_3012===false;return `<article><b>${stage}</b> · <span>${esc(p?.line||'Linha aguardando informação')}</span>${p?`<progress max="100" value="${Math.max(0,Math.min(100,Number(p.line_percent)||0))}"></progress><small>${esc(stageDetail(stage,p))}</small>`:` · ${disabled?t('Não programada pelo agente','Not scheduled by agent'):esc(job.stage===stage?'Em execução':'Aguardando')}`}${completedTrace?`<small data-trace-source-stage="${esc(stage)}"> · ${t('Cobertura','Coverage')}: ${esc(sourceProofLabel(sourceStages[stage]))}</small>`:''}</article>`;}).join('')}</div>
+    <div class="ames-progress-list">${stages.map(stage=>{const p=progress[stage];const disabled=stage==='3012'&&job.scope?.include_3012===false;return `<article><b>${stage}</b> · <span>${esc(p?.line||(completedTrace?'—':'Linha aguardando informação'))}</span>${p?`${completedTrace?'':`<progress max="100" value="${Math.max(0,Math.min(100,Number(p.line_percent)||0))}"></progress>`}<small>${esc(stageDetail(stage,p))}</small>`:completedTrace?'':` · ${disabled?t('Não programada pelo agente','Not scheduled by agent'):esc(job.stage===stage?'Em execução':'Aguardando')}`}${completedTrace?`<small data-trace-source-stage="${esc(stage)}"> · ${t('Cobertura','Coverage')}: ${esc(sourceProofLabel(sourceStages[stage]||(Object.hasOwn(pending,stage)?'pending':null)))}</small>`:''}</article>`;}).join('')}</div>
     ${liveTraceFeed(job)}
-    ${job.status==='done'&&result?`<section data-trace-result><h4>Resultado da coleta</h4><p>Valores informados pelo job; erro/indisponibilidade de uma fonte nunca é convertido em zero.</p>${Object.entries(result).map(([line,r])=>`<article><b>${esc(line)}</b>${r.skipped?`<p>${esc(r.reason||'Linha sem ocorrências no escopo.')}</p>`:`<p>Escopo consultado: ${esc(r.scope?.records??'—')} ocorrências · ${esc(r.scope?.unique_pcbas??'—')} PCBAs</p><p>${mode==='history_only'?'':`${trace3074Summary(r)}<br>3074 · ${t('materiais salvos no snapshot','materials stored in snapshot')}: ${esc(r.enrichment?.material_rows??'—')}<br>${trace2114Summary(r)}<br>${trace3022Summary(r)}`}${trace3012Summary(r)}</p>${(r['3022']?.warnings||[]).map(w=>`<p class="notice warn">${esc(w)}</p>`).join('')}`}</article>`).join('')}</section>`:''}`;
+    ${completedTrace&&result?`<section data-trace-result><h4>Resultado da coleta</h4><p>Valores informados pelo job; erro/indisponibilidade de uma fonte nunca é convertido em zero.</p>${Object.entries(result).map(([line,r])=>`<article><b>${esc(line)}</b>${r.skipped?`<p>${esc(r.reason||'Linha sem ocorrências no escopo.')}</p>`:`<p>Escopo consultado: ${esc(r.scope?.records??'—')} ocorrências · ${esc(r.scope?.unique_pcbas??'—')} PCBAs</p><p>${mode==='history_only'?'':`${trace3074Summary(r)}<br>3074 · ${t('materiais salvos no snapshot','materials stored in snapshot')}: ${esc(r.enrichment?.material_rows??'—')}<br>${trace2114Summary(r)}<br>${trace3022Summary(r)}`}${trace3012Summary(r)}</p>${(r['3022']?.warnings||[]).map(w=>`<p class="notice warn">${esc(w)}</p>`).join('')}`}</article>`).join('')}</section>`:''}`;
 }

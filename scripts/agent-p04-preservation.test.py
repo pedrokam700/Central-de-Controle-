@@ -10,7 +10,26 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='5856eb3f0cc1dd391cf93217fd068f0a044f8ab2'
 BRANCH='work/ames-p04-windows-preflight-20261118'
 ALLOWED={
+ 'scripts/ames-console.test.mjs',
+ 'scripts/ames-trace-status.test.mjs',
  # Exact component mode scope, pinned by the installation source contract.
+ # Reuse taxonomy and contextual recovery reviewed for the 02/12 delivery.
+ 'ames/agent/process_r11.py',
+
+ 'ames/agent/partial_retry.py',
+ 'ames/agent/source_capture.py',
+ 'ames/agent/trace_3012_enrichment.py',
+ 'ames/agent/trace_auto_resume.py',
+ 'ames/console-specialized-views.mjs',
+ 'ames/data/failure-taxonomy-rules.mjs',
+ 'ames/data/failure-taxonomy.mjs',
+ 'ames/factory-engine/config/failure_taxonomy.json',
+ 'ames/factory-engine/config/familias_falhas.json',
+ 'ames/factory-engine/core/failure_taxonomy.py',
+ 'scripts/agent-source-capture.test.py',
+ 'scripts/agent-trace-auto-resume.test.py',
+ 'scripts/agent-trace-target.test.py',
+ 'scripts/ames-failure-taxonomy.test.mjs',
  'ames/agent/agent_3012_patch.py',
  'ames/agent/agent_entry.py',
  'ames/agent/agent_hardened_entry.py',

@@ -17,8 +17,9 @@ function preservedPopulation(model){
   for(const row of population.rows){
    delete row.current_failure_relations;delete row.same_failure;delete row.same_family;
    delete row.prior_events;
+   delete row.historical_failure_relations;delete row.same_failure_temporal;delete row.same_failure_unproven;
   }
-  for(const metric of ['same_failure','same_family','prior_failure']){
+  for(const metric of ['same_failure','same_family','prior_failure','same_failure_temporal','same_failure_unproven']){
    delete population.counts[metric];delete population.metrics[metric];
   }
  }

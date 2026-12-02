@@ -36,17 +36,23 @@ export function renderReuseHistoryTimeline(input={}, {board=false,status={}}={})
    if(e.source_view==='3028'&&e.repair_time)clocks.unshift(e.repair_time);
    const comments=values(r=>r.repair_comment);
    if(e.source_view==='3028'&&e.repair_comment)comments.unshift(e.repair_comment);
-   const relation=e.current_comparison==='EXACT'?t('Mesma falha','Same defect'):
+   const relation=e.source_view==='3028'?t('Falha atual','Current failure'):
+    e.current_comparison==='EXACT'?t('Mesma falha','Same defect'):
     e.current_comparison==='SIMILAR'?t('Mesma família','Same family'):
     e.current_comparison==='OTHER'?t('Outra falha','Different defect'):
-    e.source_view==='3028'?t('Falha atual','Current failure'):t('Indeterminada','Undetermined');
+    t('Indeterminada','Undetermined');
+   const chronology=({prior_clock:t('Anterior · horário comprovado','Earlier · verified time'),
+    prior_sequence:t('Anterior · sequência da mesma PCBA','Earlier · same-board sequence'),
+    possible_mirror:t('Pode ser o mesmo evento','May be the same event'),
+    later:t('Posterior','Later'),undetermined:t('Ordem indeterminada','Order unproven')})[e.comparison_chronology];
    return `<tr data-operational-failure-row><td class="ames-component-compare-pcba">${esc(e.pcba_sn)}
     ${e.bindings.length?bindingText(e.bindings):''}${e.proven_use_index?`<small>${esc(e.proven_use_index)}${t('º uso',' · use')}</small>`:''}</td>
     <td><strong>${esc(e.defect_desc||e.defect_code||t('Histórico não disponível','History unavailable'))}</strong>
     ${e.defect_code?`<small>${esc(e.defect_code)}</small>`:''}</td>
     <td>${e.source_view==='2114'?esc(e.defect_type||'—'):'—'}</td><td>${clock(e.defect_time)}</td>
     <td>${[...new Set(names)].map(esc).join('<br>')||'—'}</td><td>${[...new Set(clocks)].map(clock).join('<br>')||'—'}</td>
-    <td>${[...new Set(comments)].map(esc).join('<br>')||'—'}</td><td>${esc(relation)}</td></tr>`;
+    <td>${[...new Set(comments)].map(esc).join('<br>')||'—'}</td><td>${esc(relation)}${chronology?`<small>${esc(chronology)} ·
+      ${e.mounted_at_historical_failure?t('presença comprovada','mounting verified'):t('presença não comprovada','mounting unproven')}</small>`:''}</td></tr>`;
   }).join('')}</tbody></table>${operational.length>20?`<nav data-operational-pages aria-label="${t('Páginas de falhas','Failure pages')}"><button type="button" class="button secondary" data-page-step="-1">${t('Anterior','Previous')}</button> <span aria-live="polite"></span> <button type="button" class="button secondary" data-page-step="1">${t('Próxima','Next')}</button></nav>`:''}</div>`:'';
  const warnings=Object.entries(status).map(([view,value])=>`<p class="mes-context" data-timeline-coverage="${esc(view)}">${esc(view)} · ${value==='error'?t('Leitura local indisponível; evidências já carregadas preservadas. Ausência não comprovada.','Local read unavailable; loaded evidence preserved. Absence unproven.'):value==='loaded'?t('Cache local consultado; ausência de registros não comprova ausência no MES.','Local cache read; no rows does not prove MES absence.'):t('Cache local não consultado; cobertura não comprovada.','Local cache not queried; coverage unproven.')}</p>`).join('');
  return `<section data-reuse-history-timeline data-reuse-3012-history>
