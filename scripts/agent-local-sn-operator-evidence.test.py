@@ -3,6 +3,7 @@
 An operator seen in A6900/REPAIR END is identity evidence, not a production
 passage or automatic authorship proof for a separate 3012 repair.
 """
+import json
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,8 @@ from store import Store
 import process_r11
 import process_timeline
 import local_sn
+import canonical
+import repair_3012
 
 def setup():
     td=tempfile.TemporaryDirectory()
@@ -85,6 +88,36 @@ class TestHistoricalOperatorRead(unittest.TestCase):
                              'Nome presente')
             self.assertEqual(len(local_sn.lookup(store,'P-A')['process_events']),1)
         finally:td.cleanup()
+
+    def test_reuse_can_read_exact_login_names_after_reopening_existing_sqlite(self):
+        td,store,sid=setup()
+        self.addCleanup(td.cleanup)
+        source=canonical.source_id(store)
+        repair_3012.ensure_schema(store)
+        process_timeline.ingest(store,[
+            {**observed(sid,'OTHER-PCBA','LAB-AT','Pessoa arquivo',event='first'),'line_id':'TAN10103'},
+            observed(sid,'OTHER-PCBA','LAB-BARE','LAB-BARE',event='bare'),
+        ])
+        with store.connect() as conn:
+            conn.execute("""INSERT INTO repair_history_3012
+                (row_key,pcba_sn,line,repair_user,raw_json,first_seen_at,last_seen_at)
+                VALUES(?,?,?,?,?,?,?)""",('r','OLD-BOARD','TAN10102','lab-other',
+                    json.dumps({'Repair User Name':'Pessoa 3012','ignored_private':'LAB-PRIVATE'}),'earlier','later'))
+            conn.execute("""INSERT INTO process_events (snapshot_id,pcba_sn,source,raw_json)
+                VALUES(?,?,?,?)""",(sid,'THIRD-BOARD','3022',
+                    json.dumps({'Tran User Id':'LAB-LEGACY','Tran User':'LAB-LEGACY','Tran User Desc':'Pessoa cache'})))
+        reopened=Store(store.path)
+        users=['lab-at','LAB-BARE','lab-other','LAB-LEGACY']
+        def found():
+            return {(r['operator_id'],r['operator_name'],r['source_id'])
+                    for r in repair_3012.stored_technician_names(reopened,source,users)}
+        expected={('LAB-AT','Pessoa arquivo',source),('LAB-OTHER','Pessoa 3012',source),
+                  ('LAB-LEGACY','Pessoa cache',source)}
+        self.assertEqual(found(),expected)
+        with self.assertRaisesRegex(ValueError,'source mismatch'):
+            repair_3012.stored_technician_names(reopened,'FOREIGN',users)
+        process_timeline.ingest(store,[observed(sid,'CONFLICT','LAB-AT','Outra pessoa',event='second')])
+        self.assertEqual(found(),expected|{('LAB-AT','Outra pessoa',source)})
 
     def test_legacy_database_without_canonical_table_is_still_readable(self):
         td=tempfile.TemporaryDirectory()

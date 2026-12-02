@@ -240,3 +240,14 @@ test('Export Repair canonical and local copies with the same durable 3022 event 
  assert.equal((compact.match(/data-operational-source="3022"/g)||[]).length,2);
  assert.equal((audit.match(/data-source-view="3022"/g)||[]).length,3);
 });
+
+test('native 3022 sequence can link independent captures, while a changed sequence or line stays visible',()=>{
+ const f=reuseFieldRecoveryFixture();
+ const a={...f.operators[1],operation_name:'Export Repair',event_id:'A',hist_seq:7};
+ const b={...a,event_id:'B',snapshot_id:'22',snapshot_revision:3};
+ const c={...b,event_id:'C',hist_seq:8};
+ const d={...b,event_id:'D',line_id:'TAN10102',station:'TAN10102A690001'};
+ const [main,technical]=renderBoardComparisonTable(f.board,{operators:[a,b,c,d]}).split('<details data-reuse-technical>');
+ assert.equal((main.match(/data-operational-source="3022"/g)||[]).length,3);
+ assert.equal((technical.match(/data-source-view="3022"/g)||[]).length,4);
+});

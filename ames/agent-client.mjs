@@ -542,6 +542,19 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
     },
     // Read-only local SQLite history: no A-MES automation, snapshot write or
     // 3012 collection is started when the operator opens a reuse detail.
+    cachedReuseTechnicianNames:async({source_id,users})=>{
+      check();
+      if(!source_id||source_id!==store.agent().capabilities?.source_id)return [];
+      const rows=[];
+      for(let offset=0;offset<users.length;offset+=64){
+        const params=new URLSearchParams({source_id});
+        for(const user of users.slice(offset,offset+64))params.append('user',user);
+        const response=await request('/3012/technician-names?'+params);
+        if(!Array.isArray(response?.rows))throw Error('Histórico de técnico inválido');
+        rows.push(...response.rows);
+      }
+      return rows;
+    },
     cachedRepairHistory:async({sn='',line='',start_at='',limit=5000}={})=>{
       check();const exact=String(sn).trim(),start=String(start_at).trim();
       if(exact.length>128||(line&&!LINE_IDS.includes(line))||

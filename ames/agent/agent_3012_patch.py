@@ -433,6 +433,16 @@ def install(a, BaseHandler, canonical):
                 except Exception as exc:
                     self._send({"error": type(exc).__name__, "message": str(exc)}, 500)
                 return
+            if u.path == "/api/v1/3012/technician-names":
+                query = parse_qs(u.query)
+                try:
+                    rows = repair_3012.stored_technician_names(
+                        a.STORE, (query.get("source_id") or [""])[0], query.get("user") or [])
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, 400)
+                    return
+                self._send({"rows": rows})
+                return
             if u.path == "/api/v1/3012/history":
                 try:
                     q = parse_qs(u.query); one = lambda name, default="": (q.get(name) or [default])[0]

@@ -18,6 +18,11 @@ expected={'ames-lab-existing-regressions.yml','ames-lab-isolation.yml','ames-p04
 for attempt in range(60):
  request=urllib.request.Request('https://api.github.com/repos/'+REPO+'/actions/runs?head_sha='+sha+'&per_page=100',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'})
  with urllib.request.urlopen(request,timeout=30) as response:runs=json.load(response)['workflow_runs']
+ if not runs:
+  # GitHub sometimes returns an empty secondary SHA index for fresh runs.
+  # Reapply every exact-SHA and branch check to the unfiltered response.
+  fallback=urllib.request.Request('https://api.github.com/repos/'+REPO+'/actions/runs?per_page=100',headers=dict(request.header_items()))
+  with urllib.request.urlopen(fallback,timeout=30) as response:runs=json.load(response)['workflow_runs']
  selected={}
  for run in sorted(runs,key=lambda r:r['id']):
   name=run['path'].rsplit('/',1)[-1]

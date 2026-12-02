@@ -127,24 +127,24 @@ function sourceAudit(r,rowKind){
  return `<details data-component-source-audit><summary>${t('Auditoria técnica dos registros originais (3074/2114/3028)','Technical audit of original records (3074/2114/3028)')} · ${uniqueEvidence.length}</summary>${records}${histories}</details>`;
 }
 // Compatibility entry points: both now render the same source-event table.
-export function renderComponentComparisonTable(groups=[],{repairs=[],operators=[],status={}}={}){
+export function renderComponentComparisonTable(groups=[],{repairs=[],operators=[],status={},identitySource,identityNames=[]}={}){
  const failures=groups.flatMap(group=>(group.observations||[]).map(row=>({...row,
   pcba_sn:row.pcba_sn||group.pcba_sn,source_view:row.source_view||'2114'})));
  const bindings=[...new Map(groups.flatMap(g=>g.bindings||[{pcba_sn:g.pcba_sn,role:g.role}])
   .map(binding=>{const {failures,...evidence}=binding;return [JSON.stringify(evidence),evidence];})).values()];
  const stored=failures.flatMap(e=>e.repair_evidence_3012||[]);
- return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,bindings},{status});
+ return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,bindings,identitySource,identityNames},{status});
 }
-export function renderBoardComparisonTable(board={}, {repairs=[],operators=[],status={}}={}){
+export function renderBoardComparisonTable(board={}, {repairs=[],operators=[],status={},identitySource,identityNames=[]}={}){
  const history=Array.isArray(board.history_2114)&&board.history_2114.length?board.history_2114:(board.prior_events||[]);
  const failures=[...history.map(e=>({...e,pcba_sn:e.pcba_sn||board.sn,source_view:'2114'})),
   ...(board.events||[]).map(e=>({...e,pcba_sn:e.pcba_sn||board.sn,source_view:'3028',
    proven_use_index:board.use_lower_bound?null:board.use_index,
    current_comparison:board.current_failure_relations?.find(r=>r.event===e)?.classification}))];
  const stored=failures.flatMap(e=>e.repair_evidence_3012||[]);
- return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,pcbas:[board.sn||failures[0]?.pcba_sn].filter(Boolean)},{board:true,status});
+ return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,pcbas:[board.sn||failures[0]?.pcba_sn].filter(Boolean),identitySource,identityNames},{board:true,status});
 }
-export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators,canReadLocal=()=>true}={}){
+export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators,cachedReuseTechnicianNames,canReadLocal=()=>true}={}){
  let selection=null,filters={};
  const all=buildReuseCohorts(snapshot),options=(key,values)=>`<select name="${key}"><option value="">${t('Todos','All')}</option>${[...new Set(values.filter(Boolean))].sort().map(v=>`<option${filters[key]===v?' selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select>`;
  function render(){
@@ -289,6 +289,7 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
  }
  const baseStatus=Object.fromEntries(['3074','2114'].map(view=>[view,
   snapshot.coverage?.sources?.[view]?.status||snapshot.coverage?.datasets?.[view==='3074'?'material_reuse':'pcba_history']?.status||'unknown']));
+ const nameCache=new Map();
  const repairCache=new Map(),operatorCache=new Map(),loaded=new WeakSet(),loading=new WeakSet();
  const cached=(cache,read,board)=>{
   if(cache.has(board))return cache.get(board);
@@ -317,8 +318,7 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
      cached(repairCache,cachedRepairHistory,board),cached(operatorCache,cached3022Operators,board)]);
     return {board,repairs,operators};
    }));
-   loading.delete(detail);
-   if(!detail.isConnected)return;
+   if(!detail.isConnected){loading.delete(detail);return;}
    const localScope=rows=>rows.map(e=>snapshot.source_id&&!e.source_id&&!e.provenance?.source_id
     ?{...e,source_id:snapshot.source_id}:e);
    const repairs=localScope(results.flatMap(r=>r.repairs.rows.filter(e=>boardOf(e)===r.board)));
@@ -330,9 +330,25 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
      results.every(r=>r[source].status==='loaded')?'loaded':
      snapshot.coverage?.sources?.[view]?.status==='not_collected'?'not_collected':'not_loaded'];
    }))};
-   if(status['3012']==='loaded'&&status['3022']==='loaded')loaded.add(detail);
-   target.outerHTML=rowKind==='components'?renderComponentComparisonTable(groups,{repairs,operators,status}):
-    renderBoardComparisonTable(timelineBoard(row),{repairs,operators,status});
+   const identitySource=snapshot.source_id;
+   const evidence=boards.flatMap(board=>[...(displayCurrent.get(board)||[]),...(displayHistory.get(board)||[])]);
+   const identities=[...repairs,...evidence,...evidence.flatMap(row=>row.repair_evidence_3012||[])];
+   const users=[...new Set(identities.map(row=>String(row.repair_user||row['Repair User']||'').trim().toUpperCase())
+    .filter(user=>/^[A-Z0-9][A-Z0-9._@-]{0,63}$/.test(user)))];
+   const missing=users.filter(user=>!nameCache.has(user));
+   let namesReady=true;
+   if(missing.length&&identitySource&&canReadLocal()&&typeof cachedReuseTechnicianNames==='function'){
+    try{
+     const known=await cachedReuseTechnicianNames({source_id:identitySource,users:missing});
+     for(const user of missing)nameCache.set(user,known.filter(witness=>witness.source_id===identitySource&&witness.operator_id===user));
+    }catch{namesReady=false;}
+   }
+   loading.delete(detail);
+   if(!detail.isConnected)return;
+   const identityNames=users.flatMap(user=>nameCache.get(user)||[]);
+   if(namesReady&&status['3012']==='loaded'&&status['3022']==='loaded')loaded.add(detail);
+   target.outerHTML=rowKind==='components'?renderComponentComparisonTable(groups,{repairs,operators,status,identitySource,identityNames}):
+    renderBoardComparisonTable(timelineBoard(row),{repairs,operators,status,identitySource,identityNames});
    paginateReuseHistory(detail.querySelector('[data-reuse-history-timeline]'));
   }));
  }

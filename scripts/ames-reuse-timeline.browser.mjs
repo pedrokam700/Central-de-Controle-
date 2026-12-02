@@ -24,7 +24,27 @@ qa.fields=()=>{
   cachedRepairHistory:async()=>{qa.calls.repairs++;if(qa.calls.repairs===1)throw Error('synthetic transient error');return repairs;},
   cached3022Operators:async()=>{qa.calls.operators++;return operators;}
  });
-};qa.show();`;
+};
+qa.identities=()=>{
+ const {snapshot,board,repairs,operators}=fields;
+ const current={...board.events[0],repair_user:'Pessoa do arquivo'};
+ const duplicate={...repairs[0],row_key:'RP-MATCH',defect_code:current.defect_code,defect_time:current.defect_time,
+  repair_time:current.repair_time,repair_comment:current.repair_comment,repair_user:'LAB-NAME',repair_user_name:'Pessoa do arquivo'};
+ const oldRepair={...repairs[1],repair_user:'LAB-OTHER'};
+ const visit={...operators[1],operation_name:'Export Repair',station:'A6900',event_time:'2026-11-25T02:02:28Z',raw_ref:'sqlite:canonical'};
+ const stored={...snapshot,occurrences:[current],pcba_history:{records:board.history_2114},
+  process_timeline:{events:[visit]}};
+ qa.userRequests=[];
+ mountReuseCohorts(document.querySelector('#root'),stored,{
+  cachedRepairHistory:async()=>[duplicate,oldRepair],
+  cached3022Operators:async()=>[{...visit,raw_ref:'sqlite:legacy',snapshot_revision:null,event_time:'2026-11-24T23:02:28-03:00'}],
+  cachedReuseTechnicianNames:async request=>{
+   qa.userRequests.push(request);
+   return [{source_id:snapshot.source_id,operator_id:'LAB-OTHER',operator_name:'Nome disponível em outro período'}];
+  }
+ });
+};
+qa.show();`;
 const root=process.cwd(),server=http.createServer((req,res)=>{
  const name=new URL(req.url,'http://local').pathname;
  if(name==='/'){res.setHeader('content-type','text/html');return res.end('<html lang="pt-BR"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ames/console-theme.css"><link rel="stylesheet" href="/ames/console-improvements.css"><body><main id="root" class="ames-legacy-shell" data-reuse-cohorts></main><script type="module" src="/qa.mjs"></script></body></html>');}
@@ -124,6 +144,20 @@ try{
   filled_technician:rows.filter(r=>r[4]!=='—').length,
   matched_repair_in_main:!!alfa,headers:headers.length}));
  await page.screenshot({path:path.join(out,'reuse-fields-after-pt.png'),fullPage:true});
+ await page.evaluate(()=>qa.identities());
+ await page.locator('[data-cohort-kind="pcbas"][data-cohort-metric="observed"]').click();
+ const names=page.locator('details[data-cohort-row]').first();
+ await names.locator('summary').first().click();
+ await names.getByText('Nome disponível em outro período').first().waitFor({state:'visible'});
+ const compact=names.locator('table:visible');
+ assert.equal(await compact.locator('[data-operational-source="3022"]').count(),1);
+ assert.equal(await compact.getByText('Comentário direto 3028',{exact:true}).count(),1);
+ assert.match(await compact.locator('[data-operational-source="3028"]').innerText(),/LAB-NAME.*Falha atual/s);
+ assert.equal(await names.locator('[data-reuse-technical] [data-source-view="3022"]').count(),2);
+ const queries=await page.evaluate(()=>qa.userRequests);
+ assert.equal(queries.length,1);
+ assert.equal(queries[0].source_id,'SYNTH-SOURCE');assert.ok(queries[0].users.includes('LAB-OTHER'));
+ console.log('REUSE_IDENTITY_LAB names=1 repairs=1 visits=1 technical_visits=2');
  assert.deepEqual(errors,[]);
  console.log('U1b Chromium PASS: independent events, single table, PT/EN × themes, visible names/comments, cached reads, partial/error safety, multiple bound boards');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

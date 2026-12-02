@@ -87,7 +87,7 @@ export function createReuseConsoleView(root,store,client){
     }
     if(snapshot){const matrix=document.createElement('details');matrix.className='mes-context-panel ames-reuse-component-details';matrix.innerHTML='<summary>Matriz de componentes e vínculos · auditoria</summary>'+componentMatrixHtml(snapshot);root.append(matrix);wireComponentMatrix(matrix,snapshot);}
     if(snapshot){const cohorts=document.createElement('section');cohorts.className='mes-context-panel';cohorts.dataset.reuseCohorts='';root.children[0].after(cohorts);mountReuseCohorts(cohorts,snapshot,{cachedRepairHistory:client?.cachedRepairHistory,
-      cached3022Operators:client?.cached3022Operators,canReadLocal:()=>{
+      cached3022Operators:client?.cached3022Operators,cachedReuseTechnicianNames:client?.cachedReuseTechnicianNames,canReadLocal:()=>{
         const agent=store.agent();
         return agent.status==='connected'&&!!snapshot.source_id&&agent.capabilities?.source_id===snapshot.source_id;
       }});}

@@ -51,7 +51,7 @@ function processObservations(rows){
    // A nested actor cannot erase explicit observation lineage or its event ID.
    ...Object.fromEntries(Object.entries(meta(wrapper)).map(([key,value])=>[key,value??meta(entry)[key]])),record_id:wrapper.record_id??entry.record_id,
    event_id:wrapper.event_id??entry.event_id,
-   hist_seq:read(wrapper,'hist_seq','Hist Seq')??adapter.hist_seq??read(entry,'hist_seq','Hist Seq'),
+   hist_seq:read(wrapper,'hist_seq','Hist Seq','History Seq','Sequence','Seq')??adapter.hist_seq??read(entry,'hist_seq','Hist Seq','History Seq','Sequence','Seq'),
    event_time:wrapper.event_time??read(entry,'event_time','Tran Time','Transaction Time','Event Time'),
    operator_id:read(entry,...operatorIds),operator_name:read(entry,...operatorNames),
    station:read(entry,'operation_code','Working Oper Code','station')??wrapper.station,
@@ -117,13 +117,13 @@ function mergeRepairCopies(rows){
  }
  return result;
 }
-export function buildReuseHistoryTimeline({failures=[],repairs=[],operators=[],bindings=[],pcbas=[]}={}){
+export function buildReuseHistoryTimeline({failures=[],repairs=[],operators=[],bindings=[],pcbas=[],identitySource,identityNames=[]}={}){
  const boards=new Set((pcbas.length?pcbas:[...failures,...bindings,...repairs].map(pcba)).filter(Boolean));
  const process=processObservations(operators).filter(r=>boards.has(pcba(r)));
  const cacheRows=repairs.filter(r=>boards.has(pcba(r)));
  const direct=failures.filter(row=>read(row,...repairIds));
  const resolve=[...cacheRows,...direct].map(row=>({...row,repair_user:read(row,...repairIds)}));
- const names=projectRepairTechnicianNames(resolve,operators);
+ const names=projectRepairTechnicianNames(resolve,operators,{identitySource,identityNames});
  const named=mergeRepairCopies(names.slice(0,cacheRows.length));
  const directRows=new Map(direct.map((row,index)=>[row,names[cacheRows.length+index]]));
  const input=[...failures.map(row=>directRows.get(row)||row),...named.map(r=>({...r,source_view:'3012'})),...process];
@@ -223,11 +223,29 @@ function sameRepairFacts(existing,repair){
  // A common defect does not imply that two interventions are the same.
  return compatible&&(!hasEvidence(existing)||!hasEvidence(repair)||performed!==null&&performed===other);
 }
+// Old 3028 exports can store a display name in Repair User. Accept it
+// as the same actor only when 3012 supplies the explicit ID/name pair
+// and independently corroborates the full repair instant and comment.
+const nameKey=value=>text(value).normalize('NFKC').replace(/\s+/g,' ').toUpperCase();
+function legacyNamed3028(failure,repair){
+ const original=repairing(failure),witness=repairing(repair);
+ return failure.source_view==='3028'&&repair.source_view==='3012'&&original?.id&&!original.name&&
+  witness?.id&&witness.name&&!witness.name_conflict&&/\s/u.test(original.id)&&
+  nameKey(original.id)===nameKey(witness.name)&&text(failure.repair_comment)&&
+  text(failure.repair_comment)===text(repair.repair_comment);
+}
+function sameIntervention(failure,repair){
+ const at=exactClock(failure.repair_time),left=repairing(failure),right=repairing(repair);
+ if(at===null||at!==exactClock(repair.repair_time)||conflict(failure.repair_code,repair.repair_code))return false;
+ if(legacyNamed3028(failure,repair))return true;
+ return Boolean(left?.id&&nameKey(left.id)===nameKey(right?.id)&&sameRepairFacts(failure,repair));
+}
 function complement(source,extra){
  const original=repairing(source),witness=repairing(extra);
+ const isLegacyName=legacyNamed3028(source,extra);
  let actor=original||witness;
  if(original&&witness){
-  actor={role:'repair_user',id:original.id||witness.id,name:original.name||witness.name,
+  actor={role:'repair_user',id:isLegacyName?witness.id:original.id||witness.id,name:original.name||witness.name,
    name_conflict:Boolean(original.name_conflict||witness.name_conflict)};
  }
  return {...source,repair_time:source.repair_time||extra.repair_time,
@@ -239,6 +257,59 @@ function relevantProcess(row){
  const terminal=text(row.station).toUpperCase();
  return /^A69\d{2}$/.test(terminal)||/^TAN\d+A69\d{2}\d*$/.test(terminal)||
     /^REPAIR END$/i.test(text(row.event_group||row.provenance?.adapter?.event_group))||Boolean(row.repair_comment);
+}
+
+function visitInstant(row){
+ const stamp=text(row.event_time);
+ // The MES 3022 grid and the old process_events clock use naive UTC.
+ return exactClock(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp)?stamp:stamp.replace(' ','T')+'Z');
+}
+function visitStation(row){
+ const station=text(row.station).toUpperCase(),line=text(row.line_id).toUpperCase();
+ const qualified=/^(TAN\d{5})(A\d{4})\d+$/.exec(station);
+ return qualified&&(!line||qualified[1]===line)?qualified[2]:station;
+}
+function collapseOperationalVisits(rows){
+ const all=[],copies=new Map();
+ for(const row of rows){
+  if(row.source_view!=='3022'){all.push(row);continue;}
+  const instant=visitInstant(row),operator=row.actors.find(a=>a.role==='process_operator');
+  const nativeKey=instant!==null&&text(row.hist_seq)&&operator?.id&&row.source_id&&visitStation(row)
+   ?JSON.stringify(['native',row.source_id,row.pcba_sn,text(row.hist_seq),instant,visitStation(row),nameKey(operator.id)]):null;
+  const eventKey=row.event_id?JSON.stringify(['event',row.pcba_sn,row.event_id]):null;
+  const keys=[eventKey,nativeKey].filter(Boolean);
+  const previous=[...new Set(keys.flatMap(key=>copies.get(key)||[]))].filter(index=>{
+   const candidate=all[index],person=candidate.actors.find(a=>a.role==='process_operator');
+   const operation=r=>{const label=nameKey(r.operation_name||r.process);return label===visitStation(r)?'':label;};
+   const sameEvent=candidate.event_id&&candidate.event_id===row.event_id;
+   const sameNative=nativeKey&&text(candidate.hist_seq)&&text(candidate.hist_seq)===text(row.hist_seq)&&
+    candidate.source_id===row.source_id&&operation(candidate)&&operation(candidate)===operation(row);
+   const compatible=sameEvent?compatibleExplicitLineage(candidate,row):
+    !conflict(candidate.source_id,row.source_id)&&!conflict(candidate.line_id,row.line_id);
+   if(!compatible||conflict(product(candidate),product(row))||
+      conflict(visitStation(candidate),visitStation(row))||conflict(candidate.hist_seq,row.hist_seq)||
+      conflict(nameKey(person?.id),nameKey(operator?.id))||conflict(nameKey(person?.name),nameKey(operator?.name))||
+      conflict(operation(candidate),operation(row))||conflict(candidate.repair_comment,row.repair_comment)||
+      !((instant!==null&&visitInstant(candidate)===instant)||
+        (candidate.event_id===row.event_id&&text(candidate.event_time)===text(row.event_time))))return false;
+   return Boolean(sameEvent||sameNative);
+  });
+  let index=all.length;
+  if(previous.length===1){
+   [index]=previous;
+   const candidate=all[index];
+   const known=candidate.actors.find(a=>a.role==='process_operator');
+   all[index]={...candidate,actors:operator&&(!known||!known.name&&operator.name)
+    ?[{...operator,id:operator.id||known?.id}]:candidate.actors,
+    operation_name:candidate.operation_name||row.operation_name,
+    repair_comment:candidate.repair_comment||row.repair_comment};
+  }else all.push(row);
+  for(const key of keys){
+   if(!copies.has(key))copies.set(key,[]);
+   if(!copies.get(key).includes(index))copies.get(key).push(index);
+  }
+ }
+ return all;
 }
 
 // A compact display joins corroborating observations without rewriting the
@@ -272,26 +343,31 @@ export function buildReuseOperationalRows(rows){
   if(!linked.has(failure))linked.set(failure,[]);
   linked.get(failure).push(repair);
  }
+ const consolidated=new Map();
+ for(const [failure,repairs] of linked){
+  const copies=repairs.filter(repair=>sameIntervention(failure,repair));
+  if(copies.length===1)consolidated.set(failure,copies[0]);
+  else if(repairs.length===1&&!conflict(failure.repair_code,repairs[0].repair_code)&&sameRepairFacts(failure,repairs[0]))consolidated.set(failure,repairs[0]);
+ }
  const result=[];
  for(const source of rows){
   if(folded.has(source))continue;
   const e=details.get(source)||source;
   if(primaryFault(e)){
-   const repairs=linked.get(e)||[];
-   const [repair]=repairs;
-   if(repairs.length===1&&sameRepairFacts(e,repair)){
+   const repair=consolidated.get(e);
+   if(repair){
     result.push({...complement(e,repair),defect_time:e.defect_time||repair.defect_time});
    }else{
     result.push(e);
    }
   }else if(e.source_view==='3012'){
    const target=repairTargets.get(e);
-   if(!target||linked.get(target).length!==1||!sameRepairFacts(target,e)){
+   if(!target||consolidated.get(target)!==e){
     result.push({...e,linked_intervention:Boolean(target)});
    }
   }else if(e.source_view==='3074'||e.source_view==='3022'&&relevantProcess(e)){
    result.push(e);
   }
  }
- return result;
+ return collapseOperationalVisits(result);
 }

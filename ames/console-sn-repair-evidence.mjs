@@ -88,7 +88,7 @@ export function provenRepairUserName(repair={},result={},currentPcba=''){
 
 // Both the SN story and the 3012 table resolve from identical explicit 3012
 // names or an exactly matching PCBA+MES ID, rejecting source/line conflicts.
-export function projectRepairTechnicianNames(repairs=[],events=[]){
+export function projectRepairTechnicianNames(repairs=[],events=[],{identitySource,identityNames=[]}={}){
  const operators=normalize3022OperatorRows(events);
  // A named 3012 row is also an identity witness for the same board and MES ID.
  for(const r of repairs||[]){
@@ -96,15 +96,32 @@ export function projectRepairTechnicianNames(repairs=[],events=[]){
   if(name&&r.repair_user&&pcbaOf(r))operators.push({...scopeOf(r),pcba_sn:pcbaOf(r),operator_id:r.repair_user,operator_name:name});
  }
  const witnesses=new Map();
+ const domain=new Map();
+ const inDomain=row=>identitySource&&scopeOf(row).source_id===identitySource&&
+  (!row.provenance?.source_id||row.provenance.source_id===identitySource);
  const key=(board,id)=>JSON.stringify([board,normalizedId(id)]);
+ // Only the reuse dashboard opts in. The workstation SQLite source ID
+ // scopes this lookup independently of the repair's board, line or date.
+ for(const witness of [...identityNames,...operators]){
+  if(!inDomain(witness))continue;
+  const id=normalizedId(operatorId(witness)),name=operatorName(witness);
+  if(!id||!name)continue;
+  if(!domain.has(id))domain.set(id,new Map());
+  domain.get(id).set(name.normalize('NFKC').replace(/\s+/g,' ').toUpperCase(),name);
+ }
  for(const person of operators){
   const k=key(pcbaOf(person),operatorId(person));
   if(!witnesses.has(k))witnesses.set(k,new Map());
   witnesses.get(k).set(JSON.stringify([scopeOf(person),operatorName(person)]),person);
  }
  return (repairs||[]).map(repair=>{
-  const people=witnesses.get(key(pcbaOf(repair),value(repair,'repair_user','Repair User')));
-  return {...repair,repair_technician_name:resolvedRepairName(repair,people?.values()||[])};
+  const id=value(repair,'repair_user','Repair User');
+  const people=witnesses.get(key(pcbaOf(repair),id));
+  const known=inDomain(repair)?domain.get(normalizedId(id)):null;
+  const name=explicitRepairName(repair)||(known
+   ?(known.size===1?known.values().next().value:null)
+   :resolvedRepairName(repair,people?.values()||[]));
+  return {...repair,repair_technician_name:name};
  });
 }
 

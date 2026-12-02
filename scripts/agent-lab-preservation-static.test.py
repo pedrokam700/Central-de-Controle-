@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = 'db3cb5b58c99bcf86c44b671280cb42f7dd31d4c'
 BRANCH = 'work/ames-lab-entry-p01-p03-p06-20261117'
 ALLOWED = {
+ # Narrow reuse identity/duplicate fixes and guard coverage.
+ 'ames/agent/repair_3012.py',
+ 'scripts/agent-local-sn-operator-evidence.test.py',
  # Evidence projection and visible cells in the existing reuse table.
  'ames/agent/canonical.py',
  'ames/console-wave3-views.mjs',

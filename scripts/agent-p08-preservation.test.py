@@ -8,6 +8,9 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='48112ea9e408f5dce7fe85f951616b06ed4020e0';BRANCH='work/ames-p08-generation-reconciliation-20261118'
 ALLOWED={
+ # Narrow reuse identity/duplicate fixes and guard coverage.
+ 'ames/agent/repair_3012.py',
+ 'scripts/agent-local-sn-operator-evidence.test.py',
  # Evidence projection and visible cells in the existing reuse table.
  'ames/agent/canonical.py',
  'ames/console-wave3-views.mjs',

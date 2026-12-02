@@ -10,10 +10,12 @@ class Source(unittest.TestCase):
   changed=git('diff','--name-only',BASE,'HEAD').splitlines()
   # Exact reviewed deltas for owned Home/OPC tabs and session-failure recovery.
   navigation_files = {
+   'ames/console-sn-repair-evidence.mjs': '3ccda4e53335fe7692579389403c8d1d72bf392df59f0d2932785f1a9ac97b05',
+   'ames/agent/repair_3012.py': '57c8f6c71bda9af0fe86c458421c6be24f17148ceaa5d08aa6b33adc282e4458',
    'tools/ames-lab/p08_profile.json': 'b04e56e815beeb6042a22ae2419059bac92eb17729d24cb7cf8c3cdea89c1ab1',
-   'ames/data/reuse-history-timeline.mjs': 'c1b9896dd0cffbbdafb1c4cda633a315de210501e1499e0b5cb1aa147151070d',
+   'ames/data/reuse-history-timeline.mjs': 'b93ee686b340976c58b2cf26c61dfee47174178776f2b7f39bb759ac5a69c5eb',
    'ames/data/canonical.mjs': 'f94093509f894e8aed8e5a412afcfe8f69513cf3cd464d27a480982770e1f705',
-   'ames/console-wave3-views.mjs': 'f05993355838d7bf958ef44a8ebde5cca027cb85f4e2a3e77201de7110fddf4a',
+   'ames/console-wave3-views.mjs': 'fbf06b64923d1bd7fcc3b27fdc3ad69c16c2bf1edfc7b455ada4f71e3f67baab',
    'ames/agent/canonical.py': '502f5ef974ddb81607eea9b30ff04a58f2b49d0ecadab5b28ab7916c9a56ce0e',
    'ames/agent/process_r11.py': '68ebe62b929982b396286938f2eae651dd7e5cb4d4c8f64a2c371d722b7f66fa',
 
@@ -30,7 +32,7 @@ class Source(unittest.TestCase):
    'ames/agent/agent_hardened_entry.py': '8c96d8409f9e551667851b3eb5dc9a02dc0ee275d0e505cf3bf83f5e5f3224a9',
    'ames/agent/agent.py': 'd676522bb43fbf0f12d80180f8012923fecf080103c8da3311cc6b9cbe953d96',
    'ames/console-i18n.mjs': '676f0c7939b0b20efa7acd782891d5421eaf647c05df20276b1726fe2ff1415a',
-   'ames/agent/agent_3012_patch.py': '70ba86a2a3fb1ef51e891d7b9351e407013a61e49aaa5bcf4587d63acbbd2758',
+   'ames/agent/agent_3012_patch.py': '65b295ad37f00cec72a01a8577173855083db8635e0eefa8f5d98b280a75225d',
    'ames/agent/agent_entry.py': 'd0f130947b3d80c7c05f721cc744a8d4d3fc45d22c58aae4521511efe445a5b2',
    'ames/agent/engine_bridge.py': 'eabf2f4b0f338cc424fb49e04ea06cbc014d5e61e57e82d53841a79eba34e6c9',
    'ames/console-sn-material-investigation.mjs': '6326f4cafa42e95633d769b7fa600e7b58e16511ebdec5417980471b1ff77c3f',
@@ -44,12 +46,12 @@ class Source(unittest.TestCase):
    'ames/data/reuse-cohorts.mjs': '27f34953ec8e5b4760c06b8cc36c479bff200dc36705999aa67f22c6093ac655',
    'ames/data/reuse-analysis.mjs': '046b7a9dfa4ddc428ce8dcec44e84f71af8befccb146d7db932b0726785495d5',
    'ames/console-reuse-history-timeline.mjs': 'c193b86f060831343b970caa7944b09280fb1d766dbe59c7f9c3555749d967c5',
-   'ames/console-reuse-cohorts.mjs': '859abed2e7ed2eed923547fc490548602d4e2d54e92044b3149e08641ec52dc9',
+   'ames/console-reuse-cohorts.mjs': '591c13792267fdedc3a5f1454b22c258bb19772b8ccd5ccb224261306127fe80',
    'ames/console-reading-period.mjs': '4fcb107da0cd61c63e5215f08d64765bf65cb631b5114fb1c83549ad72c48128',
    'ames/collection-status.mjs': '493e504ead175e3b875ea2535678f826b28037ef672e1d043a2896b2df19e8ed',
    'ames/agent/store.py': 'df74d6af848f70231fbb0f36051e21931a7b1648c402f9648e2c926fc425d929',
    'ames/agent/comment_provenance_3028.py': '13f80663338935b678b6622de245b8d490a29df873d161bdfc64de248a8720d5',
-   'ames/agent-client.mjs': '86bb91a6784dcf6bba1151df4444895c5b7639a21ee760f2ec3324619596598b',
+   'ames/agent-client.mjs': 'f355dc3032755b965991a3df9677cea64b9a26c11d22468c292cd87690326b21',
    'ames/console-view.mjs': '4729a628a5dcb197994b48e502f5719f1d30b8da6fa1bca1575852772cc9e7dd',
    'ames/agent/ames_3012_live.py': '7b2e1cfb1905bb1d8b07a8fcabb70a5092e068c0711e8f0e322b8c71ccc4fdb3',
    'ames/agent/ames_3012_strategy.py': 'fbc70efbfc3fc8656d49052882c6d4a77768289fd5926c97ea084871f368e287',

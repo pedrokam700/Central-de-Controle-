@@ -10,6 +10,9 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1];BASE='5856eb3f0cc1dd391cf93217fd068f0a044f8ab2'
 BRANCH='work/ames-p04-windows-preflight-20261118'
 ALLOWED={
+ # Narrow reuse identity/duplicate fixes and guard coverage.
+ 'ames/agent/repair_3012.py',
+ 'scripts/agent-local-sn-operator-evidence.test.py',
  # Evidence projection and visible cells in the existing reuse table.
  'ames/agent/canonical.py',
  'ames/console-wave3-views.mjs',
