@@ -20,6 +20,14 @@ const knownPcbaCycles=r=>index(value(r,'Usos conhecidos da PCBA','pcba_known_use
 // the current 3028 defect clock. This is a distinct physical counter.
 const knownMaterialCycles=r=>index(value(r,'Usos conhecidos material','known_use_count','total_pcba_count_known_now'));
 
+// These translations are also used by the 2114 factory report. Accept exact
+// labels here: a different part type may contain the same Chinese characters.
+const materialTypeAliases=new Map([
+ ['U板','UBoard'],['U板UBoard','UBoard'],
+ ['A板','ABoard'],['A板ABoard','ABoard'],
+ ['上盖','TopCover'],['上盖TopCover','TopCover']
+]);
+const canonicalMaterialType=type=>materialTypeAliases.get(String(type??'').trim())??type;
 
 const eventKey=r=>JSON.stringify([r.source_id,r.line_id||r.line,r.snapshot_id,r.snapshot_revision??r.revision,
  sn(r),code(r),time(r),r.occurrence_id||r.record_id||r.defect_key||null]);
@@ -380,7 +388,7 @@ export function summarizeReusePopulation(rows,proof=null){
   cohort_size_proven:proven?ids.length:null,population_coverage:proven?'proven':'unproven',
   failure_rate:proven?metrics.failed.length/ids.length:null};
 }
-export function buildReuseCohorts(snapshot={},filters={}){
+export function buildReuseCohorts(snapshot={},filters={},{normalizeMaterialTypes=false}={}){
  const occurrences=(snapshot.occurrences||[]).filter(r=>!r.line_id||r.line_id===snapshot.line_id);
  const history=snapshot.pcba_history?.records||[],pcbas=new Map(),components=new Map();
  // Per-projection indexes/caches cannot leak results across snapshots, scopes
@@ -422,7 +430,7 @@ export function buildReuseCohorts(snapshot={},filters={}){
   if(!comparisons.has(key)){if(comparisons.size>=4096)comparisons.clear();comparisons.set(key,compareFailures(...args));}
   return comparisons.get(key);
  };
- function add(map,id,kind,row,event,source){
+ function add(map,id,kind,row,event,source,original=row){
   if(!id||!compatibleExplicitLineage(snapshot,row)||((row.line_id||row.line||row.Linha)&&String(row.line_id||row.line||row.Linha)!==snapshot.line_id))return;
   if(!map.has(id))map.set(id,{id,kind,sn:kind==='pcba'?sn(row):String(value(row,'item_sn','material_sn','Material SN')),
    item_type:kind==='component'?String(value(row,'item_type','material_type','Tipo material')||''):null,
@@ -449,7 +457,7 @@ export function buildReuseCohorts(snapshot={},filters={}){
   const materialInScope=kind==='component'&&source==='3074'&&componentBoard.length>0&&
    (!materialBound||componentBoard.some(o=>time(o)&&time(o)>=materialBound));
   if(use&&(event||boardInScope||materialInScope))item.uses.push(use);
-  item.evidence.push(reference(snapshot,row,source));
+  item.evidence.push(reference(snapshot,original,source));
   item.products.push(value(row,'product_model','product_key','Modelo')||event?.product_key);
   item.part_numbers.push(value(row,'part_number','Part Number','material_id'));
   const previous=kind==='pcba'?[sn(row)]:list(value(row,'previous_pcbas_json','previous_pcbas','PCBAs desvinculadas'));
@@ -498,23 +506,28 @@ export function buildReuseCohorts(snapshot={},filters={}){
   add(pcbas,sn(row),'pcba',row,exactOccurrence(row,occurrenceByPcba.get(sn(row))||[],'pcba'),'2114/3074');
  }
  // Both sources contribute evidence; a physical SN/type is counted only once.
- const materialRows=[...(snapshot.material_trace?.records||[]),...(snapshot.insights?.drilldowns?.material_analysis||[])],byMaterial=new Map();
- for(const row of materialRows){const id=String(value(row,'item_sn','material_sn','Material SN')||'');if(!byMaterial.has(id))byMaterial.set(id,[]);byMaterial.get(id).push(row);}
+ const materialRows=[...(snapshot.material_trace?.records||[]),...(snapshot.insights?.drilldowns?.material_analysis||[])];
+ const byMaterial=group(materialRows,row=>String(value(row,'item_sn','material_sn','Material SN')||''));
+ const typeOf=row=>{
+  const type=value(row,'item_type','material_type','Tipo material');
+  return normalizeMaterialTypes?canonicalMaterialType(type):type;
+ };
  for(const row of materialRows){
   const item=value(row,'item_sn','material_sn','Material SN');if(!item)continue;
-  let type=String(value(row,'item_type','material_type','Tipo material')||'');
+  let type=String(typeOf(row)||'');
   const candidates=byMaterial.get(String(item))||[];
-  const types=unique(candidates.map(r=>value(r,'item_type','material_type','Tipo material')));
+  const types=unique(candidates.map(typeOf));
   if(!type&&types.length===1)type=String(types[0]);
   const normalized={...row,item_type:type};
   let event=exactOccurrence(normalized,occurrenceByPcba.get(sn(normalized))||[],'component');
   // A summary cannot override a contradictory dated binding in canonical evidence.
-  if(event&&candidates.some(r=>sn(r)===sn(row)&&String(value(r,'item_type','material_type','Tipo material')||type)===type&&
+  if(event&&candidates.some(r=>sn(r)===sn(row)&&String(typeOf(r)||type)===type&&
     factoryWallMinute(r.bind_time_utc)&&time(event)&&factoryWallMinute(r.bind_time_utc)>time(event)))event=null;
-  add(components,JSON.stringify([String(item),type]),'component',normalized,event,'3074');
+  add(components,JSON.stringify([String(item),type]),'component',normalized,event,'3074',normalizeMaterialTypes?row:normalized);
  }
  for(const item of [...pcbas.values(),...components.values()])item.prior_events=[...(priorMaps.get(item)?.values()||[])];
- const filter=rows=>selectCohortRows(rows,filters);
+ const selected=normalizeMaterialTypes?{...filters,item_type:canonicalMaterialType(filters.item_type)}:filters;
+ const filter=rows=>selectCohortRows(rows,selected);
  const pcbaRows=filter(finish(pcbas,history,compare,relations)),componentRows=filter(finish(components,history,compare,relations));
  // A PCBA's full 2114 sequence is always inspectable even when 3074 has
  // insufficient self-mounting evidence to determine a physical use count.

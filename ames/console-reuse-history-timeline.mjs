@@ -21,9 +21,12 @@ function provenance(e){
   [t('período','period'),e.period&&typeof e.period==='object'?JSON.stringify(e.period):e.period],['raw_ref',e.raw_ref]];
  return fields.filter(([,v])=>v!==null&&v!==undefined&&v!=='').map(([k,v])=>`<small>${esc(k)}: ${esc(v)}</small>`).join('')||t('Origem/revisão não comprovadas','Source/revision unproven');
 }
+const historicalRelation=e=>e.current_comparison==='EXACT'?t('Mesma falha','Same defect'):
+ e.current_comparison==='SIMILAR'?t('Mesma família','Same family'):
+ e.current_comparison==='OTHER'?t('Outra falha','Different defect'):t('Indeterminada','Undetermined');
 export function renderReuseHistoryTimeline(input={}, {board=false,status={}}={}){
  const rows=buildReuseHistoryTimeline(input);
- const operational=buildReuseOperationalRows(rows);
+ const {operational,unassociated2114}=buildReuseOperationalRows(rows,{compactComponentHistory:!board});
  const compact=operational.length?`<div class="table-wrap ames-component-comparison${board?' ames-board-comparison':''}"><table><thead><tr>
   <th>PCBA / ${t('Vínculo','Binding')} 3074</th><th>${t('Falha','Failure')}</th>
   <th>${t('Análise 2114','2114 analysis')}</th><th>${t('Hora da falha','Failure time')}</th>
@@ -36,11 +39,7 @@ export function renderReuseHistoryTimeline(input={}, {board=false,status={}}={})
    const relation=visit?t('Passagem observada · 3022','Observed visit · 3022'):
     repair?(e.linked_intervention?t('Falha identificada · atendimento separado','Identified failure · separate intervention'):
      t('Sem associação individual · 3012','No individual association · 3012')):
-    e.source_view==='3028'?t('Falha atual','Current failure'):
-    e.current_comparison==='EXACT'?t('Mesma falha','Same defect'):
-    e.current_comparison==='SIMILAR'?t('Mesma família','Same family'):
-    e.current_comparison==='OTHER'?t('Outra falha','Different defect'):
-    t('Indeterminada','Undetermined');
+    e.source_view==='3028'?t('Falha atual','Current failure'):historicalRelation(e);
    const label=visit?e.operation_name||e.process||e.station:
     e.defect_desc||e.defect_code||(repair?t('Atendimento 3012','3012 intervention'):t('Histórico não disponível','History unavailable'));
    const chronology=({prior_clock:t('Anterior · horário comprovado','Earlier · verified time'),
@@ -88,7 +87,7 @@ export function renderReuseHistoryTimeline(input={}, {board=false,status={}}={})
   <td>${e.actors.length?e.actors.map(a=>visiblePerson(a,e.source_view,{audit:true})).join(''):'—'}</td>
   <td title="Repair Time">${clock(e.repair_time)}</td>
   <td><div class="ames-reuse-visible-comment" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(e.repair_comment||'—')}</div></td>
-  <td><details data-event-proof><summary>${esc(e.source_view)}${e.hist_seq!==null?` · Hist Seq ${esc(e.hist_seq)}`: ''}</summary>${provenance(e)}</details>${e.sort_at===null?`<small>${t('Horário não comprovado','Timestamp unproven')}</small>`: ''}</td></tr>`;
+  <td><details data-event-proof><summary>${esc(e.source_view)}${e.hist_seq!==null?` · Hist Seq ${esc(e.hist_seq)}`: ''}</summary>${provenance(e)}</details>${e.sort_at===null?`<small>${t('Horário não comprovado','Timestamp unproven')}</small>`: ''}${unassociated2114.has(e)?`<small>${t('Associação com atendimento 3012 indeterminada','Association with 3012 intervention unproven')}</small>${e.current_comparison?`<small>${esc(historicalRelation(e))}</small>`:''}`:''}</td></tr>`;
  }).join('')}</tbody></table></div>
  ${rows.length>20?`<nav data-history-pages hidden aria-label="${t('Páginas do histórico','History pages')}"><button type="button" class="button secondary" data-page-step="-1">${t('Anterior','Previous')}</button> <span aria-live="polite"></span> <button type="button" class="button secondary" data-page-step="1">${t('Próxima','Next')}</button></nav>`:''}${warnings}
  ${!rows.length?`<p class="ames-reuse-unproven">${t('Eventos não disponíveis nesta leitura; ausência não comprovada.','Events unavailable in this reading; absence unproven.')}</p>`:''}

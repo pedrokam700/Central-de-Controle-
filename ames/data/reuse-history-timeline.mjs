@@ -204,13 +204,14 @@ function byIdentity(rows){
  return index;
 }
 function matching(row,index){
- return [...new Set(idKeys(row).flatMap(key=>index.get(key)||[]))].filter(candidate=>{
-  if(!compatibleExplicitLineage(row,candidate)||conflict(durableId(row),durableId(candidate))||
-     conflict(row.defect_key,candidate.defect_key)||conflict(defectCode(row),defectCode(candidate))||
-     conflict(product(row),product(candidate)))return false;
-  const a=parseFailureInstant(row.defect_time),b=parseFailureInstant(candidate.defect_time);
-  return a===null||b===null||a===b;
- });
+ return [...new Set(idKeys(row).flatMap(key=>index.get(key)||[]))].filter(candidate=>compatibleOccurrenceFacts(row,candidate));
+}
+function compatibleOccurrenceFacts(row,candidate){
+ if(!compatibleExplicitLineage(row,candidate)||conflict(durableId(row),durableId(candidate))||
+    conflict(row.defect_key,candidate.defect_key)||conflict(defectCode(row),defectCode(candidate))||
+    conflict(product(row),product(candidate)))return false;
+ const a=parseFailureInstant(row.defect_time),b=parseFailureInstant(candidate.defect_time);
+ return a===null||b===null||a===b;
 }
 function sameRepairFacts(existing,repair){
  const performed=parseFailureInstant(existing.repair_time),other=parseFailureInstant(repair.repair_time);
@@ -314,7 +315,7 @@ function collapseOperationalVisits(rows){
 
 // A compact display joins corroborating observations without rewriting the
 // evidence or the reuse model. Other interventions retain their own row.
-export function buildReuseOperationalRows(rows){
+export function buildReuseOperationalRows(rows,{compactComponentHistory=false}={}){
  const current=rows.filter(e=>e.source_view==='3028'&&primaryFault(e));
  const history=rows.filter(e=>e.source_view==='2114'&&primaryFault(e));
  const historyIndex=byIdentity(history),currentIndex=byIdentity(current);
@@ -330,9 +331,16 @@ export function buildReuseOperationalRows(rows){
  }
  const faults=rows.filter(e=>primaryFault(e)&&!folded.has(e));
  const index=byIdentity(faults.map(e=>details.get(e)||e));
- const linked=new Map(),repairTargets=new Map();
+ const linked=new Map(),repairTargets=new Map(),timedRepairs=new Map();
+ const boardCode=row=>JSON.stringify([row.pcba_sn,defectCode(row)]);
  for(const repair of rows.filter(e=>e.source_view==='3012')){
   const performed=parseFailureInstant(repair.repair_time);
+  const entered=exactClock(repair.defect_time),repaired=exactClock(repair.repair_time);
+  if(compactComponentHistory&&defectCode(repair)&&entered!==null&&repaired!==null&&repaired>=entered){
+   const key=boardCode(repair);
+   if(!timedRepairs.has(key))timedRepairs.set(key,[]);
+   timedRepairs.get(key).push(repair);
+  }
   const candidates=matching(repair,index).filter(failure=>{
    const defect=parseFailureInstant(failure.defect_time||repair.defect_time);
    return performed===null||defect===null||performed>=defect;
@@ -349,7 +357,7 @@ export function buildReuseOperationalRows(rows){
   if(copies.length===1)consolidated.set(failure,copies[0]);
   else if(repairs.length===1&&!conflict(failure.repair_code,repairs[0].repair_code)&&sameRepairFacts(failure,repairs[0]))consolidated.set(failure,repairs[0]);
  }
- const result=[];
+ const result=[],unassociated2114=new Set();
  for(const source of rows){
   if(folded.has(source))continue;
   const e=details.get(source)||source;
@@ -357,6 +365,12 @@ export function buildReuseOperationalRows(rows){
    const repair=consolidated.get(e);
    if(repair){
     result.push({...complement(e,repair),defect_time:e.defect_time||repair.defect_time});
+   }else if(e.source_view==='2114'&&!linked.has(e)&&!e.defect_time&&!durableId(e)&&!e.defect_key&&
+      !e.repair_time&&!repairing(e)&&!e.repair_comment&&
+      (timedRepairs.get(boardCode(e))||[]).some(candidate=>compatibleOccurrenceFacts(e,candidate))){
+    // Hist Seq orders 2114 only. An undated analysis with plausible
+    // counterparts stays in technical evidence, without joining any repair.
+    unassociated2114.add(e);
    }else{
     result.push(e);
    }
@@ -369,5 +383,5 @@ export function buildReuseOperationalRows(rows){
    result.push(e);
   }
  }
- return collapseOperationalVisits(result);
+ return {operational:collapseOperationalVisits(result),unassociated2114};
 }

@@ -29,7 +29,7 @@ test('reuse history uses proven 2114 analysis and keeps uncertain observations w
  const {history,current,repairs}=reuseDuplicatesFixture();
  const input={failures:[...history,current],repairs};
  const raw=buildReuseHistoryTimeline(input),before=structuredClone(raw);
- const operational=buildReuseOperationalRows(raw,{compactComponentHistory:true});
+ const {operational,unassociated2114}=buildReuseOperationalRows(raw,{compactComponentHistory:true});
  assert.equal(operational.length,8);
  const find=text=>operational.find(e=>e.repair_comment===text);
  assert.equal(find('Comentário FIRST').defect_type,'Phone_Disassembly');
@@ -41,9 +41,10 @@ test('reuse history uses proven 2114 analysis and keeps uncertain observations w
  for(const id of ['UNCERTAIN','ANT','SCREW']){
   assert.ok(raw.some(e=>e.record_id===id));
   assert.ok(!operational.some(e=>e.record_id===id),id);
+  assert.ok([...unassociated2114].some(e=>e.record_id===id),id);
  }
  assert.deepEqual(raw,before);
- assert.equal(buildReuseOperationalRows(raw).length,11,'existing board detail is unchanged');
+ assert.equal(buildReuseOperationalRows(raw).operational.length,11,'existing board detail is unchanged');
 });
 
 test('U1b: all eight source events share the expandable evidence table, independent clocks, people and comments',()=>{

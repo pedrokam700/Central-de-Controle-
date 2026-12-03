@@ -146,7 +146,7 @@ export function renderBoardComparisonTable(board={}, {repairs=[],operators=[],st
 }
 export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators,cachedReuseTechnicianNames,canReadLocal=()=>true}={}){
  let selection=null,filters={};
- const all=buildReuseCohorts(snapshot),options=(key,values)=>`<select name="${key}"><option value="">${t('Todos','All')}</option>${[...new Set(values.filter(Boolean))].sort().map(v=>`<option${filters[key]===v?' selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select>`;
+ const all=buildReuseCohorts(snapshot,{}, {normalizeMaterialTypes:true}),options=(key,values)=>`<select name="${key}"><option value="">${t('Todos','All')}</option>${[...new Set(values.filter(Boolean))].sort().map(v=>`<option${filters[key]===v?' selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select>`;
  function render(){
   const model=filterReuseCohorts(all,filters),names=labels();
   // Uncollected/partial evidence must not be rendered as a verified zero-failure cohort.
