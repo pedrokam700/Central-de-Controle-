@@ -1,9 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderBoardComparisonTable,renderComponentComparisonTable,consolidateComponentHistory} from '../ames/console-reuse-cohorts.mjs';
-import {reuseTimelineFixture,reuseFieldRecoveryFixture} from './fixtures/reuse-timeline.mjs';
-import {buildReuseHistoryTimeline} from '../ames/data/reuse-history-timeline.mjs';
+import {reuseTimelineFixture,reuseFieldRecoveryFixture,reuseDuplicatesFixture} from './fixtures/reuse-timeline.mjs';
+import {buildReuseCohorts} from '../ames/data/reuse-cohorts.mjs';
+import {buildReuseHistoryTimeline,buildReuseOperationalRows} from '../ames/data/reuse-history-timeline.mjs';
 globalThis.document={documentElement:{lang:'pt-BR'}};
+
+test('reuse duplicate material labels share one cohort, six uses, and unmodified source evidence',()=>{
+ const {snapshot}=reuseDuplicatesFixture(),before=structuredClone(snapshot);
+ const build=filters=>buildReuseCohorts(snapshot,filters,{normalizeMaterialTypes:true}).components;
+ const model=build(),six=model.rows.find(r=>r.item_type==='UBoard');
+ assert.equal(model.counts.observed,5);
+ assert.equal(model.counts.reused,5);
+ assert.equal(model.counts.third_plus_use,1);
+ assert.equal(model.counts.same_failure,1);
+ assert.deepEqual(model.rows.filter(r=>r.sn==='LAB-SIX').map(r=>r.item_type).sort(),['CBoard','UBoard','上盖SpecialCover']);
+ assert.equal(six.use_index,6);
+ assert.equal(six.known_mounting_cycles,6);
+ assert.equal(six.binding_history.length,6);
+ assert.deepEqual(six.cross_board_recurrences.map(r=>r.pcba_count),[2]);
+ assert.deepEqual(six.evidence.map(e=>e.raw.item_type),['UBoard','U板UBoard']);
+ assert.deepEqual(build({item_type:'U板UBoard'}).rows,[six]);
+ assert.equal(buildReuseCohorts(snapshot).components.counts.observed,8,'other callers keep their existing population');
+ assert.deepEqual(snapshot,before);
+});
+
+test('reuse history uses proven 2114 analysis and keeps uncertain observations without inventing a join',()=>{
+ const {history,current,repairs}=reuseDuplicatesFixture();
+ const input={failures:[...history,current],repairs};
+ const raw=buildReuseHistoryTimeline(input),before=structuredClone(raw);
+ const operational=buildReuseOperationalRows(raw,{compactComponentHistory:true});
+ assert.equal(operational.length,8);
+ const find=text=>operational.find(e=>e.repair_comment===text);
+ assert.equal(find('Comentário FIRST').defect_type,'Phone_Disassembly');
+ assert.equal(find('Comentário FIRST').defect_time,'2026-11-01 08:00:00');
+ assert.equal(find('Comentário FIRST').repair_time,'2026-11-01 09:00:00');
+ assert.equal(find('Comentário FIRST').actors[0].name,'Técnica Laboratório');
+ for(const id of ['SECOND','ANT','SCREW'])assert.equal(find('Comentário '+id).defect_type,null);
+ for(const id of ['SEPARATE','OTHER','FOREIGN'])assert.ok(operational.some(e=>e.record_id===id),id);
+ for(const id of ['UNCERTAIN','ANT','SCREW']){
+  assert.ok(raw.some(e=>e.record_id===id));
+  assert.ok(!operational.some(e=>e.record_id===id),id);
+ }
+ assert.deepEqual(raw,before);
+ assert.equal(buildReuseOperationalRows(raw).length,11,'existing board detail is unchanged');
+});
 
 test('U1b: all eight source events share the expandable evidence table, independent clocks, people and comments',()=>{
  const f=reuseTimelineFixture(),html=renderBoardComparisonTable(f.board,{repairs:f.repairs,operators:f.operators});

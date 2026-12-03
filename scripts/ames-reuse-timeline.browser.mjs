@@ -3,11 +3,11 @@ import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {reuseTimelineFixture,reuseFieldRecoveryFixture} from './fixtures/reuse-timeline.mjs';
+import {reuseTimelineFixture,reuseFieldRecoveryFixture,reuseDuplicatesFixture} from './fixtures/reuse-timeline.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE).href:'playwright');
 const fixture=reuseTimelineFixture(),fields=reuseFieldRecoveryFixture();
 const harness=`import {mountReuseCohorts} from '/ames/console-reuse-cohorts.mjs';
-const fixture=${JSON.stringify(fixture)},fields=${JSON.stringify(fields)};window.qa={calls:{repairs:0,operators:0},fixture};
+const fixture=${JSON.stringify(fixture)},fields=${JSON.stringify(fields)},duplicates=${JSON.stringify(reuseDuplicatesFixture())};window.qa={calls:{repairs:0,operators:0},fixture};
 qa.show=(lang='pt-BR',dark=false,mode='ok')=>{
  document.documentElement.lang=lang;document.body.classList.toggle('dark',dark);qa.calls={repairs:0,operators:0};
  mountReuseCohorts(document.querySelector('#root'),fixture.snapshot,{
@@ -42,6 +42,13 @@ qa.identities=()=>{
    qa.userRequests.push(request);
    return [{source_id:snapshot.source_id,operator_id:'LAB-OTHER',operator_name:'Nome disponível em outro período'}];
   }
+ });
+};
+qa.duplicates=()=>{
+ const {snapshot,repairs}=duplicates;
+ mountReuseCohorts(document.querySelector('#root'),snapshot,{
+  cachedRepairHistory:async({sn})=>repairs.filter(row=>row.pcba_sn===sn),
+  cached3022Operators:async()=>[]
  });
 };
 qa.show();`;
@@ -158,6 +165,27 @@ try{
  assert.equal(queries.length,1);
  assert.equal(queries[0].source_id,'SYNTH-SOURCE');assert.ok(queries[0].users.includes('LAB-OTHER'));
  console.log('REUSE_IDENTITY_LAB names=1 repairs=1 visits=1 technical_visits=2');
+ await page.evaluate(()=>qa.duplicates());
+ await page.locator('[data-cohort-kind="components"][data-cohort-metric="observed"]').click();
+ const cards=page.locator('details[data-cohort-row]');
+ const six=cards.filter({has:page.locator('summary').getByText('LAB-SIX · UBoard · 6º uso',{exact:true})});
+ await six.locator(':scope > summary').click();
+ await six.locator('[data-timeline-coverage="3012"]').waitFor({state:'attached'});
+ const main=six.locator('[data-operational-failure-row]');
+ const technical=six.locator('[data-reuse-timeline-row]');
+ const counts={components:await cards.count(),operational:await main.count(),technical:await technical.count()};
+ console.log('REUSE_DUPLICATES_LAB '+JSON.stringify(counts));
+ await page.screenshot({path:path.join(out,`reuse-duplicates-${counts.components}-${counts.operational}.png`),fullPage:true});
+ assert.deepEqual(counts,{components:5,operational:12,technical:16});
+ assert.match(await six.locator('[data-material-known-cycles]').innerText(),/3074: 6\./);
+ assert.match(await six.locator('[data-component-cross-board-recurrence]').innerText(),/2 PCBAs/);
+ const first=main.filter({hasText:'Comentário FIRST'});
+ assert.match(await first.innerText(),/Phone_Disassembly.*01\/11\/2026 08:00:00.*Técnica Laboratório.*09:00:00/s);
+ assert.doesNotMatch(await main.filter({hasText:'Comentário SECOND'}).innerText(),/Phone_Disassembly/);
+ await six.locator('[data-reuse-technical] > summary').click();
+ assert.equal(await technical.getByText('Associação com atendimento 3012 indeterminada',{exact:true}).count(),3);
+ await six.locator('[data-component-source-audit] > summary').click();
+ assert.match(await six.locator('[data-component-source-audit]').textContent(),/U板UBoard/);
  assert.deepEqual(errors,[]);
  console.log('U1b Chromium PASS: independent events, single table, PT/EN × themes, visible names/comments, cached reads, partial/error safety, multiple bound boards');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

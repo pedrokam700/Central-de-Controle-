@@ -52,3 +52,37 @@ export function reuseFieldRecoveryFixture(){
    {...f.operators[0],event_id:'ROUTINE',station:'A5200',operator_id:'O-OTHER',operator_name:'Operador de rotina'}
   ]};
 }
+export function reuseDuplicatesFixture(){
+ const scope={source_id:'LAB-DUP',line_id:'TAN10102',snapshot_id:'35',snapshot_revision:7};
+ const linked=Array.from({length:5},(_,i)=>'LAB-OLD-'+(i+1));
+ const pcba_sn='LAB-CURRENT',past=linked[0];
+ const current={...scope,pcba_sn,defect_code:'GN01-TX02',defect_time:'2026-12-02 16:07:27',source_view:'3028'};
+ const material=(item_sn,item_type,n)=>({...scope,pcba_sn,item_sn,item_type,material_use_index:n,known_use_count:n,
+  defect_code:current.defect_code,defect_time:current.defect_time,previous_pcbas:n===6?linked:[]});
+ const links=[material('LAB-SIX','UBoard',6),material('LAB-A','ABoard',2),material('LAB-TOP','TopCover',2),
+  material('LAB-SIX','CBoard',2),material('LAB-SIX','上盖SpecialCover',2)];
+ const aliases=[material('LAB-SIX','U板UBoard',6),material('LAB-A','A板ABoard',2),material('LAB-TOP','上盖TopCover',2)];
+ const h=(record_id,defect_code,hist_seq,extra={})=>({...scope,pcba_sn:past,source_view:'2114',
+  record_id,defect_code,hist_seq,defect_type:'Phone_Disassembly',...extra});
+ const history=[
+  h('PROVEN','GN01-TX02',1,{defect_key:'LAB-EXACT'}),
+  h('UNCERTAIN','GN01-TX02',2),
+  h('ANT','ANT_TEST',3),
+  h('SCREW','JG04-BC02',4),
+  h('SEPARATE','GN01-TX02',5,{defect_time:'2026-11-04 08:00:00'}),
+  h('OTHER','JG05-FS08',6),
+  h('FOREIGN','GN01-TX02',7,{source_id:'LAB-OTHER'})
+ ];
+ const repair=(row_key,defect_code,day,extra={})=>({...scope,pcba_sn:past,row_key,defect_code,
+  defect_time:'2026-11-'+day+' 08:00:00',repair_time:'2026-11-'+day+' 09:00:00',
+  repair_user:'LAB-REPAIR',repair_user_name:'Técnica Laboratório',repair_comment:'Comentário '+row_key,...extra});
+ const repairs=[
+  repair('FIRST','GN01-TX02','01',{defect_key:'LAB-EXACT'}),
+  repair('SECOND','GN01-TX02','02'),
+  repair('ANT','ANT_TEST','03'),
+  repair('SCREW','JG04-BC02','05')
+ ];
+ const snapshot={...scope,occurrences:[current],pcba_history:{records:history},material_trace:{records:links},
+  insights:{drilldowns:{material_analysis:aliases}}};
+ return {snapshot,history,current,repairs,past};
+}
