@@ -19,6 +19,7 @@ const server=http.createServer((req,res)=>{
  if(path===base+'sw.js'){res.setHeader('Content-Type','text/javascript');return res.end(version==='old'?legacy:current);}
  if(path===base){res.setHeader('Content-Type','text/html');return res.end(`<script>window.runtime=${JSON.stringify(version)};window.registration=navigator.serviceWorker.register('${base}sw.js');navigator.serviceWorker.addEventListener('controllerchange',()=>window.controllerChanges=(window.controllerChanges||0)+1);</script>`);}
  if(assets.includes(path)){res.setHeader('Content-Type','text/javascript');return res.end(`export const runtime=${JSON.stringify(version)};`);}
+ if(path==='/api/v1/ready'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({ready:true,version}));}
  if(path===base+'api/test'){res.setHeader('Content-Type','application/json');return res.end('{"synthetic":true}');}
  res.statusCode=404;res.end();
 });
@@ -37,6 +38,13 @@ try{
   open.onsuccess=()=>{const db=open.result,t=db.transaction('items','readwrite');t.objectStore('items').put('pending-write','K');t.oncomplete=()=>{db.close();resolve();};};open.onerror=reject;
  }));
  version='new';
+ // A normal navigation during a replacement can still get the installed
+ // static shell, while /ready already addresses the new listener.
+ await two.reload();
+ assert.equal(await two.evaluate(()=>window.runtime),'old');
+ const readiness=await two.evaluate(async()=>await (await fetch('/api/v1/ready',{cache:'no-store'})).json());
+ assert.deepEqual(readiness,{ready:true,version:'new'});
+ console.log('REUSE_UPDATE_LAB stale_shell=old live_ready=new before_explicit_activation');
  await two.evaluate(()=>window.controllerChanges=0);
  await one.evaluate(async()=>{
   const r=await window.registration;await r.update();const worker=r.waiting||r.installing;

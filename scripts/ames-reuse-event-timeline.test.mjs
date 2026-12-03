@@ -1,10 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {renderBoardComparisonTable,renderComponentComparisonTable,consolidateComponentHistory} from '../ames/console-reuse-cohorts.mjs';
-import {reuseTimelineFixture,reuseFieldRecoveryFixture,reuseDuplicatesFixture} from './fixtures/reuse-timeline.mjs';
+import {reuseTimelineFixture,reuseFieldRecoveryFixture,reuseDuplicatesFixture,reuseOperationalFixture} from './fixtures/reuse-timeline.mjs';
 import {buildReuseCohorts} from '../ames/data/reuse-cohorts.mjs';
 import {buildReuseHistoryTimeline,buildReuseOperationalRows} from '../ames/data/reuse-history-timeline.mjs';
 globalThis.document={documentElement:{lang:'pt-BR'}};
+
+test('dashboard physical identity follows all explicit material types in the engine catalog',()=>{
+ const engine=readFileSync(new URL('../ames/factory-engine/reports/relatorio_integrado_2114.py',import.meta.url),'utf8');
+ const mapping=engine.split('def _material_name(raw):')[1].split('    for token, label in mapping:')[0];
+ const catalog=[...mapping.matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map(([,mes,label])=>[mes,label]);
+ assert.ok(catalog.some(([mes,label])=>mes==='显示屏'&&label==='Screen'));
+ const rows=catalog.flatMap(([mes,label],i)=>[mes,label,mes+label,mes+' '+label].map(item_type=>({
+  pcba_sn:'LAB',item_sn:'M'+i,item_type,known_use_count:6
+ })));
+ const result=buildReuseCohorts({material_trace:{records:rows}},{},{normalizeMaterialTypes:true}).components;
+ assert.equal(result.rows.length,catalog.length);
+ for(const [[mes,label],i] of catalog.map((pair,i)=>[pair,i])){
+  const entry=result.rows.find(row=>row.sn==='M'+i);
+  assert.equal(entry.item_type,label);
+  assert.equal(entry.known_mounting_cycles,6);
+  assert.deepEqual(entry.evidence.map(e=>e.raw.item_type),[mes,label,mes+label,mes+' '+label]);
+ }
+});
+
+test('dashboard operational identity is PCBA and code even when evidence cannot be joined',()=>{
+ const {history,current,repairs,operators}=reuseOperationalFixture();
+ const raw=buildReuseHistoryTimeline({failures:[...history,current],repairs,operators});
+ const before=structuredClone(raw);
+ const {operational}=buildReuseOperationalRows(raw,{compactComponentHistory:true});
+ const keys=operational.map(r=>[r.pcba_sn,r.defect_code||r.operation_name].join('/')).sort();
+ assert.deepEqual(keys,['LAB-CURRENT/GN01-TX02','LAB-OLD-1/ANT_TEST','LAB-OLD-1/GN01-TX02',
+  'LAB-OLD-1/JG04-BC02','LAB-OLD-1/JG05-FS08']);
+ assert.deepEqual(raw,before);
+});
 
 test('reuse duplicate material labels share one cohort, six uses, and unmodified source evidence',()=>{
  const {snapshot}=reuseDuplicatesFixture(),before=structuredClone(snapshot);

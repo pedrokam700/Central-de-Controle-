@@ -85,6 +85,7 @@ ALLOWED = {
  'scripts/install98/period-3028.test.py',
  'scripts/ames-reuse-event-timeline.test.mjs',
  'scripts/ames-reuse-timeline.browser.mjs',
+ 'scripts/ames-integration-worker.browser.mjs',
  'AGENTS.md','tools/ames-workstation/check_install_path.py',
  'tools/ames-workstation/01_INSTALAR_UMA_VEZ.bat','tools/ames-workstation/09_REPARAR_DEPENDENCIAS_CLEAN.bat',
  # PR98 integrated delivery: eight already reviewed support/doc paths from ab81dd98.

@@ -86,3 +86,16 @@ export function reuseDuplicatesFixture(){
   insights:{drilldowns:{material_analysis:aliases}}};
  return {snapshot,history,current,repairs,past};
 }
+
+export function reuseOperationalFixture(){
+ const f=reuseDuplicatesFixture(),material=f.snapshot.material_trace.records[1];
+ const labels=['Screen','显示屏Screen','Rear camera 2','后置RearCam2','Rear secondary camera'];
+ f.snapshot.material_trace.records.push(...labels.map(item_type=>({...material,item_sn:'LAB-OPTICS',item_type})));
+ // Typical historic cache rows may lack a repair time. Neither that nor
+ // a separate native 2114 occurrence can create a second operational row.
+ f.repairs.find(r=>r.row_key==='ANT').repair_time=null;
+ f.repairs.find(r=>r.row_key==='SECOND').repair_user_name='Técnico diferente';
+ const operators=[{pcba_sn:f.current.pcba_sn,operation_name:'Export Repair',station:'A6900',
+  event_id:'PASSAGE',event_time:'2026-12-02T22:12:08Z',operator_id:'LAB-OPERATOR'}];
+ return {...f,operators};
+}

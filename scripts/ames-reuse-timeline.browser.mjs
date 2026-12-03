@@ -3,11 +3,12 @@ import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {reuseTimelineFixture,reuseFieldRecoveryFixture,reuseDuplicatesFixture} from './fixtures/reuse-timeline.mjs';
+import {reuseTimelineFixture,reuseFieldRecoveryFixture,reuseDuplicatesFixture,reuseOperationalFixture} from './fixtures/reuse-timeline.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE).href:'playwright');
 const fixture=reuseTimelineFixture(),fields=reuseFieldRecoveryFixture();
 const harness=`import {mountReuseCohorts} from '/ames/console-reuse-cohorts.mjs';
 const fixture=${JSON.stringify(fixture)},fields=${JSON.stringify(fields)},duplicates=${JSON.stringify(reuseDuplicatesFixture())};window.qa={calls:{repairs:0,operators:0},fixture};
+const operational=${JSON.stringify(reuseOperationalFixture())};
 qa.show=(lang='pt-BR',dark=false,mode='ok')=>{
  document.documentElement.lang=lang;document.body.classList.toggle('dark',dark);qa.calls={repairs:0,operators:0};
  mountReuseCohorts(document.querySelector('#root'),fixture.snapshot,{
@@ -44,11 +45,11 @@ qa.identities=()=>{
   }
  });
 };
-qa.duplicates=()=>{
- const {snapshot,repairs}=duplicates;
+qa.duplicates=(full=false)=>{
+ const {snapshot,repairs,operators=[]}=full?operational:duplicates;
  mountReuseCohorts(document.querySelector('#root'),snapshot,{
   cachedRepairHistory:async({sn})=>repairs.filter(row=>row.pcba_sn===sn),
-  cached3022Operators:async()=>[]
+  cached3022Operators:async({sn})=>operators.filter(row=>row.pcba_sn===sn)
  });
 };
 qa.show();`;
@@ -186,6 +187,30 @@ try{
  assert.equal(await technical.getByText('Associação com atendimento 3012 indeterminada',{exact:true}).count(),3);
  await six.locator('[data-component-source-audit] > summary').click();
  assert.match(await six.locator('[data-component-source-audit]').textContent(),/U板UBoard/);
+ await page.evaluate(()=>qa.duplicates(true));
+ await page.locator('[data-cohort-kind="components"][data-cohort-metric="observed"]').click();
+ const expanded=page.locator('details[data-cohort-row]');
+ for(const card of await expanded.all()){
+  await card.locator(':scope > summary').click();
+  await card.locator('[data-timeline-coverage="3012"]').waitFor({state:'attached'});
+ }
+ const observed=await expanded.evaluateAll(cards=>cards.map(card=>({
+  label:card.querySelector('summary').textContent.trim(),
+  keys:[...card.querySelectorAll('[data-operational-failure-row]')].map(row=>
+   row.cells[0].firstChild.textContent.trim()+'/'+(row.cells[1].querySelector('small')?.textContent.trim()||row.cells[1].querySelector('strong').textContent)),
+  technical:card.querySelectorAll('[data-reuse-timeline-row]').length
+ })));
+ const example=observed.find(card=>card.label==='LAB-SIX · UBoard · 6º uso');
+ const redundant=observed.reduce((total,card)=>total+card.keys.length-new Set(card.keys).size,0);
+ console.log('REUSE_OPERATIONAL_LAB '+JSON.stringify({components:observed.length,expanded:observed.length,
+  six_use_rows:example.keys.length,six_use_technical:example.technical,duplicates_across_tables:redundant}));
+ await page.screenshot({path:path.join(out,`reuse-operational-${observed.length}-${example.keys.length}.png`),fullPage:true});
+ assert.equal(observed.length,8);
+ assert.deepEqual(example.keys.sort(),['LAB-CURRENT/GN01-TX02','LAB-OLD-1/ANT_TEST','LAB-OLD-1/GN01-TX02',
+  'LAB-OLD-1/JG04-BC02','LAB-OLD-1/JG05-FS08']);
+ assert.equal(example.technical,17);
+ assert.equal(redundant,0);
+ assert.ok(observed.every(card=>card.keys.every(key=>!key.includes('3022')&&!key.includes('Histórico não disponível'))));
  assert.deepEqual(errors,[]);
  console.log('U1b Chromium PASS: independent events, single table, PT/EN × themes, visible names/comments, cached reads, partial/error safety, multiple bound boards');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
