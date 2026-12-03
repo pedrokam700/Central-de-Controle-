@@ -50,6 +50,13 @@ class ResumeContractTests(unittest.TestCase):
         interrupted.update(status='error',result=None)
         self.assertEqual(candidate(self.cfg,[interrupted])['id'],'OLD')
 
+    def test_job_done_flags_do_not_override_durable_per_source_gaps(self):
+        job=deepcopy(self.partial)
+        job['result']['stages']['3012']='done'
+        job['result']['recovery']={'pending':{'3022':2,'3012':1}}
+        self.assertTrue(needs_continuation(job))
+        self.assertIsNotNone(candidate(self.cfg,[job]))
+
     def test_explicit_fresh_never_automatically_recovers(self):
         cfg={**self.cfg,'force_new_run':True}
         self.assertIsNone(candidate(cfg,[self.partial]))

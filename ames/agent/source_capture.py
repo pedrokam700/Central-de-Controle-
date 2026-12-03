@@ -101,7 +101,7 @@ MAX_PARTIAL_WRITES = 4
 
 
 class DurablePCBAJournal:
-    """Crash-safe 3074/3022 observations, one local entry per completed PCBA.
+    """Crash-safe 3074/2114/3022 observations for each completed PCBA.
 
     The small bounded progress journal below is useful for an audit trail but
     cannot be a restart checkpoint: after 12 items it stops persisting data.
@@ -129,6 +129,32 @@ class DurablePCBAJournal:
                 job_id=f'{self.job_id}_P{suffix}',view='3022',status='partial',
                 result={'checkpoint_kind':'per_pcba_complete_v1','population_complete':False,
                         'pcbas':[{'pcba_sn':sn,'status':'COMPLETE','result':rr}]})
+            return True
+        if (event.get('stage')=='3022' and event.get('kind')=='pcba' and
+                event.get('phase')=='local' and event.get('status')=='PROCESSED'):
+            proof=event.get('result') or {}
+            sn=str(event.get('pcba') or '').strip()
+            keys=proof.get('occurrence_keys')
+            if (not sn or len(sn)>180 or not proof.get('response_identity') or
+                    not isinstance(keys,list) or not keys or any(not isinstance(k,str) or not k for k in keys)):
+                return False
+            suffix=hashlib.sha256(sn.encode('utf-8')).hexdigest()[:24]
+            capture_source(self.store,target=self.target,line=self.line,
+                job_id=f'{self.job_id}_L{suffix}',view='3022',status='partial',
+                result={'source':'3022','checkpoint_kind':'per_pcba_projected_v1',
+                        'population_complete':False,'pcbas':[{'pcba_sn':sn,'status':'COMPLETE',
+                         'response_identity':proof['response_identity'],'occurrence_keys':keys}]})
+            return True
+        if event.get('stage')=='2114' and event.get('kind')=='pcba' and event.get('status')=='COMPLETE':
+            state = event.get('state')
+            sn = str(event.get('pcba') or '').strip()
+            if (not sn or len(sn)>180 or not isinstance(state,dict)
+                    or state.get('pcba_sn',sn)!=sn or not isinstance(state.get('result'),dict)):
+                return False
+            suffix = hashlib.sha256(sn.encode('utf-8')).hexdigest()[:24]
+            capture_source(self.store,target=self.target,line=self.line,job_id=f'{self.job_id}_P{suffix}',
+                view='2114',status='partial',result={'checkpoint_kind':'per_pcba_complete_v1',
+                    'population_complete':False,'pcbas':[{'pcba_sn':sn,'status':'COMPLETE','result':state['result']}]})
             return True
         if event.get('stage') != '3074' or event.get('kind') != 'pcba_result':
             return False

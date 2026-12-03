@@ -16,6 +16,7 @@ import at_offline_package
 import at_profiles
 import base_paging_backend
 import candidate_config
+from comment_provenance_3028 import running_3028_identity
 import hardening
 import local_security
 from maintenance_admission import MAINTENANCE, MaintenanceBlocked
@@ -28,6 +29,7 @@ import update_readiness
 import workstation_pairing
 import workstation_autostart
 
+entry.a.AGENT_3028_RUNTIME = running_3028_identity(entry.a, (__file__, entry.__file__))
 HARDENING_STATE = hardening.install(entry.a, entry.canonical)
 PERFORMANCE_INDEX_STATE = performance_indexes.install(entry.a.STORE)
 # Derive conservative 3022 SN context from already collected results only.

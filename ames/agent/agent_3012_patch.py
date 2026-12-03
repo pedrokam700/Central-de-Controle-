@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import json
+from collections import Counter
 from urllib.parse import parse_qs, urlparse
 
 import ames_3012_live
@@ -10,6 +12,7 @@ import repair_3012_capture
 import local_sn
 import production_shift
 import map_3012
+from engine_bridge import build_component_history, collect_component_history, component_history_progress
 
 
 EXACT_SN_HISTORY_START = datetime(2026, 1, 24, 0, 0, 0)
@@ -248,10 +251,114 @@ def install(a, BaseHandler, canonical):
         except Exception as exc:
             a._persist_job(a._job_update(job_id, status="error", stage="error", finished_at=a.utc_now(), message=str(exc), error=f"{type(exc).__name__}: {exc}"))
 
+    def run_component_sn(job_id, cfg):
+        sn = cfg["sn"]
+        state = {"sn": sn, "source_3074": None, "boards": [], "histories": {}, "repairs": {}}
+        with a.STORE.connect() as con:
+            previous = con.execute(
+                """SELECT result_json FROM jobs
+                   WHERE kind='sn_lookup' AND id<>? AND status IN ('done','error','cancelled')
+                     AND json_extract(config_json,'$.lookup_mode')='component'
+                     AND json_extract(config_json,'$.sn')=?
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""", (job_id, sn)
+            ).fetchone()
+        if previous and previous["result_json"]:
+            saved = json.loads(previous["result_json"])
+            if saved.get("resumable") and (saved.get("component_checkpoint") or {}).get("sn") == sn:
+                state = saved["component_checkpoint"]
+
+        def checkpoint(stage):
+            progress = component_history_progress(state)
+            percent = 10 + int(75 * progress["completed"] / (progress["identified"] or 1))
+            receipt = {"lookup_mode": "component", "sn": sn, "component_progress": progress,
+                       "component_checkpoint": state, "resumable": True}
+            message = (f"2114 · {progress['completed']}/{progress['identified']} PCBAs confirmadas"
+                       if progress["identified"] is not None else "3074 · verificando vínculos do componente")
+            a._persist_job(a._job_update(job_id, status="running", stage=stage, progress=percent,
+                                        message=message, result=receipt))
+            return receipt
+
+        a._job_update(job_id, started_at=a.utc_now())
+        checkpoint("3074")
+        engine = a.ENGINE_DIR or a.discover_engine(a.CONFIG, a.BASE_DIR)
+        if not engine:
+            raise RuntimeError("Motor não encontrado para histórico do componente")
+        collect_component_history(engine, state, checkpoint)
+
+        # Consult saved repair evidence first. The opt-in lookup covers only
+        # linked boards with a confirmed 2114 response and unresolved details.
+        from repair_association import classify_3012_for_occurrence
+        from core.temporal_3074 import _material_clock, defect_time_to_utc
+        for board in state["boards"]:
+            source = state["histories"].get(board) or {}
+            rows = source.get("rows") or []
+            cached = state["repairs"].get(board) or {}
+            if not rows or cached.get("status") == "complete" or (
+                    cached.get("status") == "local" and not cfg["include_3012"]):
+                continue
+            try:
+                repairs = repair_3012.history(a.STORE, sn=board, limit=100000)
+            except Exception:
+                state["repairs"][board] = {**cached, "status": "pending", "rows": cached.get("rows", [])}
+                checkpoint("3012")
+                continue
+            repairs = [row for row in repairs if row.get("pcba_sn") == board]
+            def identity(code, time):
+                return (str(code or "").strip().upper(), _material_clock(time, defect_time_to_utc))
+
+            counts = Counter(identity(row.get("Defect Code"), row.get("Defect Time")) for row in rows)
+            targets = {key for key, count in counts.items() if count == 1 and all(key)}
+            def exact_repairs(rows):
+                for row in rows:
+                    key = identity(row.get("defect_code"), row.get("defect_time"))
+                    if key in targets and classify_3012_for_occurrence(
+                        {"pcba_sn": board, "defect_code": key[0], "defect_time": key[1].isoformat()},
+                        row)["association"] == "exact_identity_candidate":
+                        yield row
+
+            known = {identity(row.get("defect_code"), row.get("defect_time")) for row in exact_repairs(repairs)
+                     if row.get("repair_user") and row.get("repair_comment")}
+            missing = bool(targets - known)
+            status = cached.get("status", "local")
+            if cfg["include_3012"] and missing and source.get("coverage") == "complete":
+                try:
+                    start, end = exact_sn_history_window()
+                    payload = collect_cached_exact([board], start, end, job_id=job_id)
+                    captured = {row["row_key"]: row for row in repairs}
+                    captured.update({row["row_key"]: row for row in payload["rows"] if row.get("pcba_sn") == board})
+                    repairs = list(captured.values())
+                    status = "complete"
+                except Exception:
+                    status = "pending"
+            state["repairs"][board] = {
+                "status": status,
+                "rows": list(exact_repairs(repairs)),
+            }
+            checkpoint("3012")
+
+        model = build_component_history(state)
+        progress = model["progress"]
+        resumable = progress["discovery"] not in ("complete", "different_target") or bool(
+            progress["pending"] or progress["repairs_pending"])
+        result = {"lookup_mode": "component", "sn": sn, "component_progress": progress,
+                  "material_investigation": model, "detected_type": "MATERIAL_SN" if model["observed_cycles"] else "SN_INDETERMINADO",
+                  "component_checkpoint": state, "resumable": resumable}
+        a._persist_job(a._job_update(job_id, status="done", stage="partial" if resumable else "done",
+                                    progress=100, finished_at=a.utc_now(), result=result,
+                                    message="Histórico do componente parcial" if resumable else "Histórico do componente consultado"))
+
     def start_sn(cfg):
         sn = str(cfg.get("sn") or "").strip()
         if not sn:
             raise RuntimeError("Informe ou bipe uma SN")
+        if cfg.get("lookup_mode") == "component":
+            if len(sn) > 128:
+                raise ValueError("SN de componente excede 128 caracteres")
+            return a._launch_mes_job("sn_lookup",
+                {"sn": sn, "lookup_mode": "component", "include_3012": cfg.get("include_3012") is True,
+                 "request_id": cfg.get("request_id")}, run_component_sn)
+        if cfg.get("lookup_mode") not in (None, "pcba"):
+            raise ValueError("Modalidade de consulta inválida")
         return a._launch_mes_job(
             "sn_lookup",
             {"sn": sn, "include_3022": bool(cfg.get("include_3022", True)), "include_3012": bool(cfg.get("include_3012", True)), "request_id": cfg.get("request_id")},
@@ -326,6 +433,16 @@ def install(a, BaseHandler, canonical):
                 except Exception as exc:
                     self._send({"error": type(exc).__name__, "message": str(exc)}, 500)
                 return
+            if u.path == "/api/v1/3012/technician-names":
+                query = parse_qs(u.query)
+                try:
+                    rows = repair_3012.stored_technician_names(
+                        a.STORE, (query.get("source_id") or [""])[0], query.get("user") or [])
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, 400)
+                    return
+                self._send({"rows": rows})
+                return
             if u.path == "/api/v1/3012/history":
                 try:
                     q = parse_qs(u.query); one = lambda name, default="": (q.get(name) or [default])[0]
@@ -359,7 +476,7 @@ def install(a, BaseHandler, canonical):
             if u.path == "/api/v1/sn-lookup":
                 try:
                     body = self._body()
-                    self._send(start_sn({"sn": body.get("sn"), "include_3022": body.get("include_3022", True), "include_3012": body.get("include_3012", True), "request_id": body.get("request_id")}), 202)
+                    self._send(start_sn({**body, "include_3012": body.get("include_3012", body.get("lookup_mode") != "component")}), 202)
                 except Exception as exc:
                     self._send({"error": type(exc).__name__, "message": str(exc)}, 500)
                 return

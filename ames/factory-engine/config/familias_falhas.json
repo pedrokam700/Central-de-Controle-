@@ -1,4 +1,11 @@
 {
+  "AIRTIGHTNESS": [
+    "poor airtightness",
+    "airtightness",
+    "estanqueidade",
+    "vazamento",
+    "air leakage"
+  ],
   "CONNECTIVITY_RF": [
     "antenna",
     "ant0",

@@ -68,6 +68,38 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(canonical.read_revision(self.store,self.sid,'TAN10101',1),original)
         self.assertFalse(revised['source_coverage']['3012']['source_complete'])
 
+    def test_source_repair_fields_survive_projection_without_mutating_previous_revision(self):
+        import repair_3012
+        line='TAN10101'
+        before=canonical.export_revision(self.store,self.sid,line)
+        stamp='2026-10-09T10:00:00Z'
+        self.store.ingest_defects(self.sid,[{'line':line,'pcba_sn':'P','product_model':'CPH2859',
+          'defect_code':'D','defect_time':stamp,'repair_user':'AT-3028','repair_comment':'first line\nsecond line',
+          'repair_time':'2026-10-09T12:00:00Z','raw':{'repairUserName':'Pessoa 3028','cookie':'LAB-PRIVATE'}}])
+        repair_3012.ensure_schema(self.store)
+        with self.store.connect() as c:
+            c.execute("UPDATE pcba_history SET raw_json=? WHERE snapshot_id=?", (
+              json.dumps({'Defect Time':stamp,'Defect User':'AUTHOR','Repair User':'AT-2114',
+                          'Repair User Name':'Pessoa 2114','Repair Time':'2026-10-11T08:00:00Z',
+                          'Repair Comment':'observação 2114 própria'}),self.sid))
+            c.execute("""INSERT INTO repair_history_3012
+                (row_key,pcba_sn,defect_code,defect_time,repair_time,repair_user,repair_comment,raw_json,first_seen_at,last_seen_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                ('R-16','P','D',stamp,'2026-10-10T10:00:00Z','AT-3012','observação 3012 própria',
+                json.dumps({'Repair User Name':'Pessoa 3012','token':'LAB-PRIVATE'}),stamp,stamp))
+        now=canonical.export_revision(self.store,self.sid,line)
+        current=now['datasets']['defects'][0];past=now['datasets']['pcba_history'][0]
+        self.assertEqual((current['repair_user'],current['repair_user_name'],current['repair_comment'],current['repair_time']),
+                         ('AT-3028','Pessoa 3028','first line\nsecond line','2026-10-09T12:00:00Z'))
+        self.assertEqual((past['defect_time'],past['defect_user'],past['repair_user'],past['repair_user_name'],past['repair_time']),
+                         (stamp,'AUTHOR','AT-2114','Pessoa 2114','2026-10-11T08:00:00Z'))
+        proof=current['repair_evidence_3012'][0]
+        self.assertEqual(proof['repair_user_name'],'Pessoa 3012')
+        self.assertEqual(proof['occurrence_match'],'candidate')
+        self.assertNotIn('LAB-PRIVATE',json.dumps(now))
+        self.assertEqual(canonical.read_revision(self.store,self.sid,line,before['snapshot_revision']),before)
+        self.assertEqual(now,canonical.export_revision(self.store,self.sid,line))
+
     def test_cursor_complete_and_scope_bound(self):
         with self.store.connect() as c:
             for i in range(5):c.execute('INSERT INTO pcba_history(snapshot_id,pcba_sn,hist_seq,defect_code,defect_desc) VALUES(?,?,?,?,?)',(self.sid,'P',str(i+2),'D','test'))
@@ -84,7 +116,13 @@ class ContractTests(unittest.TestCase):
         self.store.ingest_defects(self.sid,[row,row])
         p=canonical.export_revision(self.store,self.sid,'TAN10101')
         self.assertEqual({r['product'] for r in p['datasets']['defects']},{'CPH2859','CPH2859V'})
-        self.assertEqual(len({r['occurrence_id'] for r in p['datasets']['defects']}),2)
+        records=p['datasets']['defects']
+        self.assertEqual(sum(r['product']=='CPH2859V' for r in records),2)
+        ids={r['occurrence_id'] for r in records}
+        self.assertEqual(len(ids),3)
+        self.store.ingest_defects(self.sid,[row,row])
+        reread=canonical.export_revision(self.store,self.sid,'TAN10101')
+        self.assertEqual({r['occurrence_id'] for r in reread['datasets']['defects']},ids)
     def test_process_adapter_absent_and_temporal_boundary(self):
         with self.assertRaises(RuntimeError):process_timeline.collect(self.store,line_id='TAN10101',product='CPH2859',pcba_sn='P')
         p=canonical.export_revision(self.store,self.sid,'TAN10101');self.assertFalse(p['capabilities']['process_timeline']);self.assertEqual(p['coverage']['process_timeline']['status'],'not_collected')

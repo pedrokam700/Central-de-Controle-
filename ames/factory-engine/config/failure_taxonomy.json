@@ -1,5 +1,5 @@
 {
-  "version": "2026-10-21.1",
+  "version": "2026-12-02.1",
   "unknown_codes": [
     "UNKNOWN",
     "N/A",
@@ -37,10 +37,21 @@
         "light sensor",
         "light perception"
       ]
+    },
+    "AIRTIGHTNESS": {
+      "battery_cover_glue": [
+        "battery cover glue",
+        "cola da tampa da bateria"
+      ],
+      "usb_seal": [
+        "usb ng",
+        "vedacao usb"
+      ]
     }
   },
   "cross_subtype_similar": [
-    "SENSOR"
+    "SENSOR",
+    "AIRTIGHTNESS"
   ],
   "negative_phrases": [
     "no fault",
@@ -87,5 +98,15 @@
       "pt": "Subsistemas operacionais diferentes.",
       "en": "Different operational subsystems."
     }
+  },
+  "code_subtypes": {
+    "JG05-FS08": [
+      "AIRTIGHTNESS",
+      "battery_cover_glue"
+    ],
+    "JG05-FS06": [
+      "AIRTIGHTNESS",
+      "usb_seal"
+    ]
   }
 }

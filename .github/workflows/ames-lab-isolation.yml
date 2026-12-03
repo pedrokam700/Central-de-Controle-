@@ -4,10 +4,13 @@ on:
     branches:
       - work/ames-p08-generation-reconciliation-20261118
       - work/ames-complete-candidate-20261118
+      - work/ames-windows-installation-20261118
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   linux-proof:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -42,6 +45,7 @@ jobs:
       - name: Node updater identity offline and preload contracts
         run: node --test scripts/ames-candidate-preview.test.mjs scripts/ames-workstation-update-policy.test.mjs scripts/ames-integration-worker.test.mjs scripts/ames-distribution-preload.test.mjs scripts/ames-distribution-workflow.test.mjs
   windows-proof:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: windows-latest
     timeout-minutes: 10
     env:

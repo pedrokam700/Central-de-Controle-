@@ -346,3 +346,18 @@ test('day index downloads newest valid revision only, yet falls back from newer 
   assert.equal(store.agent().sync.read_status,'ready');
   sync.stop();
 });
+
+test('published and local canonical reads preserve scalar repair fields without exposing raw MES',()=>{
+ const p=canonicalFixture();
+ Object.assign(p.datasets.defects[0],{repair_user:'AT-RAW-ID',repair_user_name:'Pessoa LAB',
+  repair_time:'2026-10-09T11:00:00Z',repair_comment:'complemento original',raw_json:'LOCAL-ONLY'});
+ for(const data of [p,sanitizeSnapshot(p)]){
+  const {occurrences:[row]}=normalizeCanonical(data);
+  assert.equal(row.repair_user,'AT-RAW-ID');
+  assert.equal(row.repair_user_name,'Pessoa LAB');
+  assert.equal(row.repair_time,'2026-10-09T11:00:00Z');
+  assert.equal(row.repair_comment,'complemento original');
+  assert.equal(row.raw_json,undefined);
+ }
+ assert.doesNotMatch(JSON.stringify(sanitizeSnapshot(p)),/LOCAL-ONLY/);
+});

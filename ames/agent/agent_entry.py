@@ -56,12 +56,39 @@ def _aggregate_stage(results, source):
             raw=payload.get("source_status") or payload.get("status")
         else:
             raw=payload.get("status") or payload.get("source_status")
-        state=_source_stage(raw)
+        state='preserved' if source in (item.get('preserved_sources') or []) else _source_stage(raw)
         states.append(state)
     if not states:return "not_run"
+    if all(x=="preserved" for x in states):return "preserved"
     if all(x=="error" for x in states):return "error"
     if any(x in {"error","partial","not_run"} for x in states):return "partial"
     return "done"
+
+
+def _trace_recovery(results, expected, cfg, stages):
+    targets = cfg.get('snapshot_targets') or {}
+    pending = {}
+    fields = {'3022': ('requested', 'processed'), '3012': ('target_count', 'completed')}
+    for source in expected:
+        if stages.get(source) in ('done', 'preserved'):
+            continue
+        counts = []
+        for line in targets:
+            item = results.get(line) or {}
+            if item.get('skipped') or source in (item.get('preserved_sources') or []):
+                continue
+            payload = item.get(source) or {}
+            state = _source_stage(payload.get('source_status') or payload.get('status'))
+            if state == 'done':
+                continue
+            keys = fields.get(source, ('requested_pcba_count', 'processed_pcba_count'))
+            wanted, completed = (payload.get(k) for k in keys)
+            counts.append(wanted - completed if type(wanted) is int and type(completed) is int
+                          and wanted > completed >= 0 else None)
+        pending[source] = sum(counts) if counts and all(v is not None for v in counts) else None
+    return {'pending': pending, 'snapshot_targets': targets,
+            'scope': {key: cfg.get(key) for key in ('lines','trace_mode','include_3012',
+                       'defect_codes','max_failures','max_pcbas')}}
 
 
 def _trace_snapshot_ids(cfg, require_current=False):
@@ -207,6 +234,10 @@ def _run_deep_trace_job(job_id, cfg):
                       scope={"trace_mode":mode,"include_3012":include_3012,
                              "repair_partials":repair_partials,"resumed_from_job":cfg.get('resumed_from_job')})
     a._persist_job(job)
+    expected={'full':('3074','2114','3022'),'reuse_only':('3074','2114'),
+              'process_only':('3022',),'history_only':()}[mode]
+    if include_3012:expected=(*expected,'3012')
+    ids={};results={};active=[]
     try:
         ids=_rebase_trace_targets_at_execution(cfg)
         job=a._job_update(job_id,scope={**job['scope'],'snapshot_ids':ids,
@@ -230,24 +261,26 @@ def _run_deep_trace_job(job_id, cfg):
             repair_plan=None
             seed_3074_items={}
             seed_3022_items={}
+            seed_2114_items={}
+            line_result['preserved_sources']=[]
+            results[line]=line_result
             if repair_partials:
                 scope_sns=list(dict.fromkeys(str(r.get('pcba_sn') or '').strip() for r in records))
-                observed=partial_retry.load_captures(a.STORE,sid,line)
+                observed=partial_retry.load_captures(a.STORE,sid,line,target=cfg['snapshot_targets'][line])
                 repair_plan=partial_retry.pending_pcbas(scope_sns,observed)
                 seed_3074_items=partial_retry.verified_3074_items(observed,set(scope_sns))
                 seed_3022_items=partial_retry.verified_3022_items(observed,set(scope_sns))
-                required=('3074','2114') if mode=='reuse_only' else (
-                    ('3022',) if mode=='process_only' else
-                    (() if mode=='history_only' else ('3074','2114','3022')))
-                if required and not any(repair_plan['capture_seen'][source] for source in required):
-                    raise ValueError(f'{line}: sem coleta anterior dessas fontes; execute o modo normal primeiro')
+                seed_2114_items=partial_retry.verified_2114_items(observed)
                 line_result['retry_plan']=repair_plan
                 pending=repair_plan['pending']
                 retry3074=set(pending['3074'])|set(pending['2114'])
                 # A crash in the 3022 MES phase can leave confirmed raw rows
                 # not yet correlated into SQLite. Replay their local phase
                 # without re-querying the A-MES screen.
-                retry3022=set(pending['3022'])|set(seed_3022_items)
+                locally_processed=partial_retry.locally_processed_3022(observed,seed_3022_items,records)
+                retry3022=set(pending['3022'])|(set(seed_3022_items)-locally_processed)
+                if '3022' in expected and not retry3022:
+                    line_result['preserved_sources'].append('3022')
                 records_reuse=[r for r in records if str(r.get('pcba_sn') or '').strip() in retry3074]
                 records_process=[r for r in records if str(r.get('pcba_sn') or '').strip() in retry3022]
                 job=a._job_update(job_id,message=f'{line}: recuperação parcial · 3074/2114 {len(retry3074)} PCBAs · 3022 {len(retry3022)} PCBAs · 3012 somente lacunas')
@@ -260,8 +293,15 @@ def _run_deep_trace_job(job_id, cfg):
                 # Reuse the previously saved source for gap-only 3012 reads.
                 # The independent 3022 retry must not replace 3074/2114.
                 payload=previous_integrated
-                if not payload and mode in {'full','reuse_only'}:
-                    raise RuntimeError(f'{line}: não há lote 3074/2114 reconciliável nesta revisão; não pode pular a fonte')
+                if mode in {'full','reuse_only'}:
+                    if payload:
+                        for source in ('3074','2114'):
+                            line_result[source]=payload.get('trace_'+source) or {}
+                            if _source_stage(line_result[source].get('source_status') or line_result[source].get('status'))=='done':
+                                line_result['preserved_sources'].append(source)
+                    if not {'3074','2114'}.issubset(line_result['preserved_sources']):
+                        line_result['preserved_sources']=[source for source in line_result['preserved_sources'] if source=='3022']
+                        records_reuse=records
             last_persist=[0.0]
             partial_journal=source_capture.BoundedPartialJournal(
                 a.STORE,target=cfg['snapshot_targets'][line],line=line,job_id=job_id)
@@ -331,10 +371,10 @@ def _run_deep_trace_job(job_id, cfg):
                 # complete 3074→2114 interaction. Other MES jobs queue instead of
                 # navigating another view while 2114 is still active.
                 with a.MES.critical():
-                    payload=a.run_deep_v016_records(engine,records_reuse,source_key=f"snapshot_{sid}_{line}",work_dir=a.DATA_DIR/"checkpoints",
+                    payload=a.run_deep_v016_records(engine,records_reuse,source_key=f"{cfg['snapshot_targets'][line]['source_id']}_{sid}_{line}",work_dir=a.DATA_DIR/"checkpoints",
                                                     line_callback=text,event_callback=event,max_pcbas=max_pcbas,
                                                     shared_query_memo=shared_query_memo,performance=performance,
-                                                    seed_3074_items=seed_3074_items)
+                                                    seed_3074_items=seed_3074_items,seed_2114_items=seed_2114_items)
                 if repair_partials:
                     if previous_integrated:
                         payload=partial_retry.merge_integrated(
@@ -415,47 +455,36 @@ def _run_deep_trace_job(job_id, cfg):
         if include_3012 and mode == 'reuse_only':base_message='Reuso 3074/2114/3012 concluído'
         if repair_partials:
             base_message='Recuperação seletiva concluída; fontes comprovadas antes foram preservadas'
-        expected=("3074","2114","3022") if mode=="full" else (("3022",) if mode=="process_only" else (("3074","2114") if mode=="reuse_only" else ()))
-        if include_3012:expected=(*expected,"3012")
-        if repair_partials:
-            for source in expected:
-                if source=='3012':continue
-                if all(not (r.get('retry_plan') or {}).get('pending',{}).get(source)
-                       for r in results.values() if not r.get('skipped')):
-                    stages[source]='preserved'
         degraded=[name for name in expected if stages.get(name) not in ('done','preserved')]
         message=("Execução finalizada sem cobertura completa: "+", ".join(degraded)) if degraded else base_message
-        job=a._job_update(job_id,status="done",stage="done",progress=100,finished_at=a.utc_now(),
+        job=a._job_update(job_id,status="done",stage="partial" if degraded else "done",progress=100,finished_at=a.utc_now(),
                           message=message,
-                          result={"snapshot_ids":ids,"lines":active,"deep_trace":results,"scope":{"trace_mode":mode,"include_3012":include_3012,"defect_codes":codes,"max_failures":max_failures,"max_pcbas":max_pcbas,"performance":performance,"repair_partials":repair_partials},"stages":stages})
+                          result={"snapshot_ids":ids,"lines":active,"deep_trace":results,"scope":{"trace_mode":mode,"include_3012":include_3012,"defect_codes":codes,"max_failures":max_failures,"max_pcbas":max_pcbas,"performance":performance,"repair_partials":repair_partials},"stages":stages,
+                                  "recovery":_trace_recovery(results,expected,cfg,stages)})
         a._persist_job(job)
     except Exception as exc:
-        a._persist_job(a._job_update(job_id,status="error",stage="error",finished_at=a.utc_now(),message=str(exc),error=f"{type(exc).__name__}: {exc}"))
+        result=None
+        if ids:
+            stages={source:_aggregate_stage(results,source) for source in expected}
+            result={"snapshot_ids":ids,"lines":active,"deep_trace":results,"stages":stages,
+                    "recovery":_trace_recovery(results,expected,cfg,stages)}
+        a._persist_job(a._job_update(job_id,status="error",stage="error",finished_at=a.utc_now(),message=str(exc),
+                                    error=f"{type(exc).__name__}: {exc}",result=result))
 
 
 def start_deep_trace_job(cfg):
     _trace_snapshot_ids(cfg)
-    if not cfg.get('repair_partials') and not cfg.get('force_new_run'):
+    if not cfg.get('force_new_run'):
         with a.JOBS_LOCK:
             previous=trace_auto_resume.candidate(cfg,list(a.JOBS.values()))
-        if previous:
-            # A previous job is not itself proof that the source returned data.
-            # Require durable, correctly scoped local capture evidence before
-            # switching the new job to gap-only mode. No MES reads here.
-            mode=str(cfg.get('trace_mode') or 'full')
-            eligible=mode=='history_only'
-            if not eligible:
-                required={'process_only':{'3022'},'reuse_only':{'3074','2114'},
-                          'full':{'3074','2114','3022'}}.get(mode,set())
-                for line in cfg['lines']:
-                    captures=partial_retry.load_captures(a.STORE,
-                        cfg['snapshot_targets'][line]['snapshot_id'],line)
-                    if any(c.get('source_view') in required for c in captures):
-                        eligible=True
-                        break
-            if eligible:
-                cfg['repair_partials']=True
-                cfg['resumed_from_job']=previous['id']
+        continuation=cfg.get('continuation_job_id')
+        if continuation and (not previous or previous['id']!=continuation):
+            raise ValueError('A pendência não corresponde mais à seleção atual')
+        if previous and not cfg.get('repair_partials'):
+            # A job record selects the interrupted scope. Only local captures
+            # with exact provenance can suppress individual source work.
+            cfg['repair_partials']=True
+            cfg['resumed_from_job']=previous['id']
     return a._launch_mes_job("deep_trace",cfg,_run_deep_trace_job)
 
 
@@ -497,13 +526,42 @@ def _health_network_snapshot():
 class Handler(a.Handler):
     def do_GET(self):
         u=urlparse(self.path)
+        if u.path=="/api/v1/deep-trace/pending":
+            with a.JOBS_LOCK:
+                jobs=list(a.JOBS.values())
+            output=[]
+            for job in sorted(jobs,key=lambda item:str(item.get('created_at') or ''),reverse=True):
+                cfg=job.get('config') or {}
+                if job.get('kind')!='deep_trace' or job.get('status') not in ('error','done','cancelled'):
+                    continue
+                latest=trace_auto_resume.candidate({**cfg,'force_new_run':False},jobs)
+                if latest is not job:
+                    continue
+                result=job.get('result') or {}
+                recovery=result.get('recovery')
+                if not recovery and job.get('stage')=='interrupted':
+                    mode=cfg.get('trace_mode','full')
+                    expected={'full':('3074','2114','3022'),'reuse_only':('3074','2114'),
+                              'process_only':('3022',),'history_only':()}.get(mode,())
+                    if cfg.get('include_3012') or mode=='history_only':expected=(*expected,'3012')
+                    recovery=_trace_recovery({},expected,cfg,{})
+                if recovery and recovery.get('pending'):
+                    output.append({'id':job['id'],'kind':'deep_trace','status':job['status'],
+                                   'stage':job.get('stage'),'result':{'recovery':recovery,'stages':result.get('stages') or {}},
+                                   'message':('Execução interrompida pelo reinício do agente' if job.get('stage')=='interrupted'
+                                              else 'Execução anterior com fontes pendentes')})
+                if len(output)>=20:break
+            self._send({'jobs':output})
+            return
         if u.path=="/api/v1/v2/capabilities":
             try:
                 support=_process_support()
                 self._send({"schema":canonical.SCHEMA,"candidate_version":a.CANDIDATE_VERSION,"source_id":canonical.source_id(a.STORE),
                             "package_root":str(a.BASE_DIR.parent.resolve()),"scheduler":a.MES.snapshot(),"process_timeline":bool(support.get("ready")),
                             "process_contract":"R11_DERIVED_R12_FACTORY_GATE","process_support":support,"cursor":True,"revision":True,
-                            "durable_local_ids":True,"native_console":True,"network_guardian":True,"exact_trace_targets":True})
+                            "durable_local_ids":True,"native_console":True,"network_guardian":True,
+                            "exact_trace_targets":True,"component_history":True,
+                            "collector_3028":getattr(a,"AGENT_3028_RUNTIME",None)})
             except Exception as exc:self._send({"error":type(exc).__name__,"message":str(exc)},500)
             return
         if u.path=="/api/v1/health":
@@ -545,7 +603,8 @@ class Handler(a.Handler):
                                                  "trace_mode":mode,"include_3012":(mode=='history_only' or
                                                      (mode in {'full','reuse_only'} and body.get('include_3012') is True)),
                                                  "repair_partials":body.get('repair_partials') is True,
-                                                 "force_new_run":body.get('force_new_run') is True}),202)
+                                                 "force_new_run":body.get('force_new_run') is True,
+                                                 "continuation_job_id":body.get('continuation_job_id')}),202)
             except Exception as exc:self._send({"error":type(exc).__name__,"message":str(exc)},500)
             return
         if u.path=="/api/v1/network/repair":

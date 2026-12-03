@@ -332,3 +332,69 @@ def stats(store) -> Dict[str, Any]:
     out["coverage_intervals"] = int(coverage_row["intervals"] if coverage_row else 0)
     out["coverage_sns"] = int(coverage_row["sns"] if coverage_row else 0)
     return out
+
+
+def stored_technician_names(store, source_id, users):
+    """Return explicit MES name witnesses for exact logins in this SQLite source."""
+    import re
+    import unicodedata
+    from canonical import direct_repair_fields, stored_raw
+    from operator_evidence import ID_FIELDS, operator_evidence
+
+    requested={user.strip().upper() for user in users
+               if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._@-]{0,63}',user.strip())}
+    if not requested or len(users)>64:
+        raise ValueError('Invalid technician login selection')
+    names={user:{} for user in requested}
+
+    def add(user,name):
+        user=str(user or '').strip().upper()
+        name=str(name or '').strip()
+        if user not in names or not name or len(name)>160:
+            return
+        key=' '.join(unicodedata.normalize('NFKC',name).split()).casefold()
+        if key!=user.casefold() and len(names[user])<2:
+            names[user].setdefault(key,name)
+
+    tokens=sorted(requested)
+    marks=','.join('?' for _ in tokens)
+    with store.connect() as con:
+        con.execute('BEGIN')
+        own=con.execute("SELECT value FROM schema_meta WHERE key='ames_source_id'").fetchone()
+        if not own or own[0]!=source_id:
+            raise ValueError('Technician identity source mismatch')
+        tables={row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ('repair_history_3012','defect_observations'):
+            if table not in tables:
+                continue
+            for row in con.execute(f"SELECT repair_user,raw_json FROM {table} WHERE UPPER(TRIM(repair_user)) IN ({marks})",tokens):
+                record=dict(row)
+                fields=direct_repair_fields(record,stored_raw(record))
+                add(fields.get('repair_user'),fields.get('repair_user_name'))
+        if 'mes_process_timeline' in tables:
+            for row in con.execute(f"""SELECT DISTINCT
+                json_extract(provenance_json,'$.operator_evidence.operator_id'),
+                json_extract(provenance_json,'$.operator_evidence.operator_name')
+                FROM mes_process_timeline WHERE source_view='3022' AND json_valid(provenance_json)
+                AND json_extract(provenance_json,'$.operator_evidence.operator_fields.operator_id') IS NOT NULL
+                AND json_extract(provenance_json,'$.operator_evidence.operator_fields.operator_name') IS NOT NULL
+                AND UPPER(TRIM(json_extract(provenance_json,'$.operator_evidence.operator_id'))) IN ({marks})""",tokens):
+                add(*row)
+        if 'process_events' in tables:
+            aliases={re.sub(r'[^a-z0-9]','',key.lower()) for key in ID_FIELDS}
+            alias_marks=','.join('?' for _ in aliases)
+            for row in con.execute(f"""SELECT DISTINCT p.raw_json FROM process_events p
+                JOIN json_each(CASE WHEN json_valid(p.raw_json) THEN p.raw_json ELSE '{{}}' END) f
+                WHERE p.source='3022'
+                AND replace(replace(replace(lower(f.key),' ',''),'_',''),'-','') IN ({alias_marks})
+                AND UPPER(TRIM(f.value)) IN ({marks})""",[*sorted(aliases),*tokens]):
+                raw=stored_raw(dict(row))
+                evidence=operator_evidence(raw)
+                if (evidence['operator_id'] and evidence['operator_name']
+                        and evidence['operator_id'].casefold()==evidence['operator_name'].casefold()):
+                    raw.pop(evidence['operator_fields']['operator_name'],None)
+                    evidence=operator_evidence(raw)
+                if len(evidence['operator_fields'])==2:
+                    add(evidence['operator_id'],evidence['operator_name'])
+    return [{'source_id':source_id,'operator_id':user,'operator_name':name}
+            for user,values in sorted(names.items()) for name in values.values()]

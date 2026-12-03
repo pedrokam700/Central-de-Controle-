@@ -44,7 +44,7 @@ class TraceTargetTests(unittest.TestCase):
             _launch_mes_job=lambda kind,cfg,worker:self.admissions.append(cfg) or {'id':'J'},
             JOBS_LOCK=threading.Lock(),JOBS={})
         source=ast.parse((ROOT/'ames/agent/agent_entry.py').read_text())
-        names={'_trace_snapshot_ids','_rebase_trace_targets_at_execution','_run_deep_trace_job','start_deep_trace_job','_source_stage','_aggregate_stage','_trace_overall_progress'}
+        names={'_trace_snapshot_ids','_rebase_trace_targets_at_execution','_run_deep_trace_job','start_deep_trace_job','_source_stage','_aggregate_stage','_trace_overall_progress','_trace_recovery'}
         nodes=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in names]
         self.env={'a':a,'canonical':canonical,'json':json,'time':time,'_process_support':lambda:{'ready':True},'urlparse':urlparse,'source_capture':source_capture,
                   'trace_auto_resume':trace_auto_resume,'partial_retry':__import__('partial_retry')}
@@ -153,6 +153,32 @@ class TraceTargetTests(unittest.TestCase):
         self.env['start_deep_trace_job'](cfg)
         self.assertTrue(self.admissions[-1]['repair_partials'])
         self.assertEqual(self.admissions[-1]['resumed_from_job'],'STOPPED')
+
+    def test_3022_partial_after_local_processing_keeps_old_raw_and_reports_pending(self):
+        cfg=copy.deepcopy(self.cfg);cfg['trace_mode']='process_only'
+        target=cfg['snapshot_targets'][LINE]
+        self.store.ingest_defects(self.sid,[{'line':LINE,'pcba_sn':'NEEDS-MES','defect_code':'D2'}])
+        diagnostic={"status":"CONFIRMED_EMPTY"}
+        checkpoint=source_capture.DurablePCBAJournal(self.store,target=target,line=LINE,job_id='PAST')
+        checkpoint.observe({"stage":"3022","kind":"pcba","phase":"mes","status":"COLLECTED","pcba":"SAME-PCBA",
+            "result":{"rows":[],"query_diagnostics":diagnostic,"response_identity":{"sn":"SAME-PCBA"}}})
+        from partial_retry import load_captures, locally_processed_3022, verified_3022_items
+        keys=[r['defect_key'] for r in self.store.base_rows(int(target['snapshot_id']),line=LINE) if r['pcba_sn']=='SAME-PCBA']
+        self.assertTrue(keys)
+        checkpoint.observe({"stage":"3022","kind":"pcba","phase":"local","status":"PROCESSED","pcba":"SAME-PCBA",
+            "result":{"response_identity":{"sn":"SAME-PCBA"},"occurrence_keys":keys}})
+        observed=load_captures(self.store,int(target['snapshot_id']),LINE,target=target)
+        self.assertEqual(locally_processed_3022(observed,verified_3022_items(observed),
+                          [{"pcba_sn":"SAME-PCBA","defect_key":"ANOTHER-FAILURE"}]),set())
+        def collect(store,engine,records,**kwargs):
+            self.assertEqual([r['pcba_sn'] for r in records],['NEEDS-MES'])
+            return {"source":"3022","status":"partial","requested":1,"processed":0,"errors":1}
+        self.env['process_r11']=types.SimpleNamespace(collect_and_persist=collect)
+        cfg['repair_partials']=True
+        self.env['_run_deep_trace_job']('RESUMED',cfg)
+        result=self.jobs[-1]
+        self.assertEqual(result['stage'],'partial')
+        self.assertEqual(result['result']['recovery']['pending'],{'3022':1})
 
     def test_handler_preserves_snapshot_target_contract(self):
         response=[]

@@ -3,7 +3,7 @@
   "base_sha": "48112ea9e408f5dce7fe85f951616b06ed4020e0",
   "a_reference_sha": "5856eb3f0cc1dd391cf93217fd068f0a044f8ab2",
   "p02_helper_sha256": "f1d307111257107aa9a633086b7bba651695599cbf9ad7e9506adc3d0c2a79c5",
-  "canonical_reader_sha256": "9d8c7e269806c696c2d8e84701e38f5179e5876c86b487ad2958bfa4c3edf518",
+  "canonical_reader_sha256": "502f5ef974ddb81607eea9b30ff04a58f2b49d0ecadab5b28ab7916c9a56ce0e",
   "technical_step": "INDEX_AUDIT_V1",
   "index_name": "p08_synthetic_lookup_idx",
   "index_sql": "CREATE INDEX p08_synthetic_lookup_idx ON pcba_history(pcba_sn)",

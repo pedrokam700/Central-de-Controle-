@@ -122,7 +122,7 @@ test('unreadable newest historical revision recovers an older revision without c
  assert.equal(store.read(l3).snapshot?.revision,1);
  assert.equal(store.agent().period_read.status,'partial');
  assert.deepEqual(store.agent().period_read.recovered_lines,[{
-   line_id:l3,unreadable_revisions:1,source_id:'factory-A',snapshot_id:'14',snapshot_revision:1}]);
+   line_id:l3,unreadable_revisions:1,source_id:'factory-A',snapshot_id:'14',snapshot_revision:1,reason:'revision_read_failed'}]);
  assert.equal(traceTargetForLine(store,l3).available,false,'recovered older revision must not be sent to MES');
  ctl.clear();
 });
@@ -246,6 +246,42 @@ test('completed previous-day 3028 locally collected revision replaces pinned old
  assert.equal(s.read(line).snapshot.snapshot_id,'38','refresh keeps the locally collected version');
  await ctl.chooseSource(line,remote.source_id);
  assert.equal(s.read(line).snapshot.snapshot_id,'37','older shared history remains accessible on request');
+ ctl.clear();
+});
+test('a partial 3028 job reads saved lines by receipt and never mixes a shared snapshot with the local one',async()=>{
+ const local1=snapshot('26','2026-10-16','previous_day'),local3=snapshot('27','2026-10-16','previous_day');
+ for(const p of [local1,local3])p.summary.period.end_at='2026-10-17T07:00';
+ Object.assign(local1.summary,{quantity:84,fpy:null,defect_rows:100});
+ local3.line_id=local3.summary.line='TAN10103';
+ Object.assign(local3.summary,{quantity:1370,fpy:99.71,defect_rows:4});
+ const shared={...local1,source_id:'shared-lab',summary:{...local1.summary,quantity:87}};
+ const s=createAmesStore({now:()=>now.getTime()});
+ s.setLocalConnected(true);
+ s.updateAgent({status:'connected',capabilities:{source_id:local1.source_id}});
+ let local1Indexed=true;
+ const ctl=createReadingPeriodController(s,{
+   list:async l=>[shared,local3,...(local1Indexed?[local1]:[])].filter(p=>p.line_id===l)
+     .map(p=>({...entry(p),history_source:p===shared?'shared':'local'})),
+   open:async e=>e.source_id===shared.source_id?shared:e.line_id===line?local1:local3,
+ },{retryWait:async()=>{}});
+ await ctl.select('previous');
+ await ctl.chooseSource(line,shared.source_id);
+ assert.equal(s.read(line).source,'remote');
+ const collectionReceipt={snapshot_ids:{[line]:'26',TAN10103:'27'},
+   period_start:'2026-10-16T07:00',period_end:'2026-10-17T07:00'};
+ await ctl.select('previous',{collectionReceipt});
+ assert.equal(s.read(line).source,'local');
+ assert.equal(s.read(line).snapshot.summary.quantity,84);
+ assert.equal(s.read(line).snapshot.summary.defect_count,100);
+ assert.equal(s.read(line).snapshot.summary.fpy,null);
+ assert.equal(s.read('TAN10102').snapshot,null);
+ assert.equal(s.read('TAN10103').snapshot.summary.fpy,99.71);
+ assert.deepEqual(s.agent().period_read.exact_lines,[line,'TAN10103']);
+ local1Indexed=false;
+ await ctl.select('previous',{collectionReceipt});
+ assert.equal(s.read(line).snapshot,null);
+ assert.equal(s.read('TAN10103').source,'local');
+ assert.equal(s.agent().period_read.status,'partial');
  ctl.clear();
 });
 
@@ -521,4 +557,76 @@ test('changing account or resetting session invalidates source overrides and sta
  account='SYNTHETIC-C';release(p);await pending;
  assert.equal(store.agent().period_read.status,'loading','response from prior account must not complete the new account read');
  ctl.clear();
+});
+
+test('daily history prefers exact period and newest local snapshot at the same timestamp',async()=>{
+ const {createReadingPeriodController}=await import('../ames/reading-period-controller.mjs');
+ const store=createAmesStore({now:()=>now.getTime()});
+ const full=id=>{const p=snapshot(id,'2026-10-16','previous_day');p.summary.period.end_at='2026-10-17T07:00';return p;};
+ const current=full('11'),old=full('9'),shorter=snapshot('32','2026-10-16','today');
+ shorter.source_id='shared';shorter.collected_at='2026-10-19T16:00:00Z';
+ const rows=[shorter,old,current].map(p=>({source_id:p.source_id,line_id:line,
+   history_source:p===shorter?'shared':'local',snapshot_id:p.snapshot_id,snapshot_revision:1,
+   collected_at:p.collected_at,period_start:p.summary.period.start_at,period_end:p.summary.period.end_at,payload:p}));
+ let failed=false,opened=[];
+ const controller=createReadingPeriodController(store,{
+  list:async requested=>requested===line?rows:[],
+  open:async entry=>{opened.push(entry.snapshot_id);if(failed&&entry.snapshot_id==='11')throw Error('synthetic');return entry.payload;}
+ });
+ await controller.select('previous');
+ assert.deepEqual(opened,['11']);assert.deepEqual(store.agent().period_read.exact_lines,[line]);
+ assert.equal(store.read(line).snapshot.snapshot_id,'11');
+ opened=[];failed=true;await controller.select('previous');
+ assert.deepEqual(opened,['11','9']);
+ assert.equal(store.agent().period_read.recovered_lines[0].reason,'revision_read_failed');
+ rows.splice(1,2);
+ await controller.select('previous');
+ assert.deepEqual(store.agent().period_read.fallback_lines,[line]);
+ assert.deepEqual(store.agent().period_read.exact_lines,[]);
+ assert.equal(store.read(line).snapshot.snapshot_id,'32');
+});
+
+test('extraction chooser opens the exact older local/shared revision without running a collection',async()=>{
+ const s=createAmesStore({now:()=>now.getTime()});
+ const local=snapshot('33','2026-10-09','custom'),older={...local,snapshot_revision:2,content_hash:'older'};
+ const latest={...local,snapshot_revision:3,content_hash:'latest'};
+ const remote={...older,source_id:'shared-workstation',content_hash:'remote'};
+ const rows=[{...entry(latest),content_hash:latest.content_hash,history_source:'local'},
+   {...entry(older),content_hash:older.content_hash,history_source:'local'},
+   {...entry(remote),content_hash:remote.content_hash}];
+ const opened=[];
+ const c=createReadingPeriodController(s,{list:async l=>l===line?rows:[],open:async e=>{
+    opened.push(e);return [latest,older,remote].find(p=>p.content_hash===e.content_hash);
+ }});
+ await c.select('previous');
+ const choices=s.agent().period_read.revision_catalog[line];
+ assert.equal(choices.length,3);
+ await c.chooseRevision(line,choices.find(e=>e.content_hash==='older').choice_key);
+ const period=s.readingPeriod();
+ assert.equal(period.mode,'custom');
+ assert.equal(s.read(line).snapshot.canonical.content_hash,'older');
+ await c.chooseRevision(line,choices.find(e=>e.content_hash==='remote').choice_key);
+ assert.deepEqual(s.readingPeriod(),period);
+ assert.equal(s.read(line).snapshot.canonical.source_id,remote.source_id);
+ assert.deepEqual(opened.map(e=>e.content_hash),['older','remote']);
+ c.clear();
+});
+
+test('same source ID with two owners requires the exact extraction and rejects another payload',async()=>{
+ const s=createAmesStore({now:()=>now.getTime()}),first=snapshot('P','2026-10-16','previous_day');
+ const second={...first,content_hash:'second'};
+ const entries=[{...entry(first),key:'key-1',owner_uid:'owner-a',content_hash:first.content_hash},
+   {...entry(second),key:'key-2',owner_uid:'owner-b',content_hash:second.content_hash}];
+ let opened=0;
+ const c=createReadingPeriodController(s,{list:async l=>l===line?entries:[],
+   open:async()=>{opened++;return first;}});
+ await c.select('previous');
+ assert.deepEqual(s.agent().period_read.unresolved_lines,[line]);
+ assert.equal(opened,0);
+ const wanted=s.agent().period_read.revision_catalog[line].find(e=>e.content_hash==='second');
+ await c.chooseRevision(line,wanted.choice_key);
+ assert.equal(opened,1);
+ assert.equal(s.read(line).snapshot,null);
+ assert.match(s.agent().period_read.errors[0].error,/historical_identity_mismatch/);
+ c.clear();
 });

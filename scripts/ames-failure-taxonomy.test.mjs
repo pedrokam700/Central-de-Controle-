@@ -1,6 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {spawnSync} from 'node:child_process';
 import {compareFailures,FAILURE_TAXONOMY_VERSION} from '../ames/data/failure-taxonomy.mjs';
 const cases=[
+ ['JG05-FS08','Poor airtightness: Battery cover glue NG','JG05-FS06','Poor airtightness: USB NG','SIMILAR'],
+ ['JG05-FS08','','JG05-FS06','','SIMILAR'],
+ ['JG05-FS08','Poor airtightness','GN11-WX06','NFC frequency/current test is bad','OTHER'],
+ ['JG05-FS08','Poor airtightness','OTHER','USB charging failure','OTHER'],
+ ['JG05-FS08','Battery cover glue','JG05-FS06','USB NG','SIMILAR',{currentFamily:'BATTERY_POWER',oldFamily:'USB_CHARGING'}],
  ['A','Front camera failed','A','Câmera frontal falhou','EXACT'],
  ['A','front cameras failed','B','câmera frontal falhou','SIMILAR'],
  ['A','camera traseira','B','câmera frontal','OTHER'],

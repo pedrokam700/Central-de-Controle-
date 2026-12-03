@@ -355,7 +355,7 @@ def seed_verified_3074_checkpoint(flow, path, source_path, parser_result, record
     return seeded
 
 
-def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], source_key: str, work_dir: str | Path, line_callback=None, event_callback=None, max_pcbas=0, shared_query_memo=None, performance="balanced", seed_3074_items=None) -> Dict[str, Any]:
+def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], source_key: str, work_dir: str | Path, line_callback=None, event_callback=None, max_pcbas=0, shared_query_memo=None, performance="balanced", seed_3074_items=None, seed_2114_items=None) -> Dict[str, Any]:
     """Run the validated V0.16 3074 -> 2114 pipeline from records already collected by live 3028.
 
     This avoids requiring a manual 3028 Excel export.  The tiny JSON source file is
@@ -406,8 +406,9 @@ def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], sourc
         "unique_pcbas": list(dict.fromkeys(str(r.get("pcba_sn") or "").strip() for r in normalized)),
         "records": normalized,
     }
-    checkpoint_3074 = work_dir / f"V020_3074_CHECKPOINT_{digest[:12]}.json"
-    checkpoint_2114 = work_dir / f"V020_2114_CHECKPOINT_{digest[:12]}.json"
+    scoped_digest = hashlib.sha256(f"{source_key}\0{digest}".encode("utf-8")).hexdigest()[:20]
+    checkpoint_3074 = work_dir / f"V020_3074_CHECKPOINT_{scoped_digest}.json"
+    checkpoint_2114 = work_dir / f"V020_2114_CHECKPOINT_{scoped_digest}.json"
 
     seeded_count = seed_verified_3074_checkpoint(
         fluxo3074_mod, checkpoint_3074, source_path, parser_result,
@@ -500,7 +501,8 @@ def run_deep_v016_records(engine_dir: Path, records: List[Dict[str, Any]], sourc
         result_2114 = fluxo2114_mod.executar_fluxo_2114(
             result_3074, tela2114, source_sha256=result_3074.get("source_sha256", digest),
             checkpoint_path=checkpoint_2114, progress=hist_progress, pause_s=pause_2114,
-            include_current=True,
+            include_current=True, seed_result={'pcbas':list((seed_2114_items or {}).values())},
+            refresh_completed_batch=not bool(seed_2114_items),
         )
         if event_callback:
             done_2114 = int(result_2114.get("requested_pcba_count") or len(result_2114.get("pcbas") or []))
@@ -547,6 +549,189 @@ def classify_individual_sn_target(query: str, rows_3074: list, has_2114_history:
     if not any(kinds):
         return {"type": "PCBA", "basis": "3074_ONLY_LINKED_COMPONENTS"}
     return {"type": "SN_INDETERMINADO", "basis": "3074_MIXED_ROW_TYPES"}
+
+
+def component_history_progress(state):
+    source = state.get("source_3074") or {}
+    boards = state.get("boards") or []
+    collected = {sn for sn in boards if (state["histories"].get(sn) or {}).get("coverage") == "complete"}
+    return {
+        "discovery": source.get("status", "pending"),
+        "identified": len(boards) if source.get("status") != "unavailable" and source else None,
+        "completed": len(collected),
+        "pending": [sn for sn in boards if sn not in collected],
+        "repairs_pending": [sn for sn in boards if (state["repairs"].get(sn) or {}).get("status") == "pending"],
+    }
+
+
+def collect_component_history(engine_dir, state, checkpoint):
+    """Read only the scanned 3074 target and the 2114s justified by that response."""
+    engine_dir = Path(engine_dir).resolve()
+    if str(engine_dir) not in sys.path:
+        sys.path.insert(0, str(engine_dir))
+    temporal = importlib.import_module("core.temporal_3074")
+    query = state["sn"]
+    progress = component_history_progress(state)
+    if progress["discovery"] in ("complete", "different_target") and not progress["pending"]:
+        return
+    browser_mod = importlib.import_module("ames.browser")
+    navigation_mod = importlib.import_module("ames.navigation")
+    tela3074_mod = importlib.import_module("ames.tela_3074")
+    tela2114_mod = importlib.import_module("ames.tela_2114")
+    browser = session_object(browser_mod.AmesBrowser(engine_dir)).connect()
+    try:
+        nav = session_object(navigation_mod.AmesNavigation(browser._target))
+        if progress["discovery"] not in ("complete", "different_target"):
+            previous = state.get("source_3074")
+            try:
+                view = session_object(tela3074_mod.Tela3074(browser._target, engine_dir))
+                bind_3074_target_page(view, nav.ensure_3074())
+                response = view.consultar(query)
+                rows = response.get("rows")
+                exact = str(response.get("query_sn") or "").strip().upper() == query.upper()
+                partial = _has_partial_3074_page(response) or (response.get("pagination") or {}).get("status") == "partial"
+                if not exact or not isinstance(rows, list) or (not rows and response.get("no_data") is not True):
+                    raise ValueError("3074_SCOPE_UNCONFIRMED")
+                if rows and response.get("no_data") is True:
+                    raise ValueError("3074_CONTRADICTORY")
+                target = classify_individual_sn_target(query, rows, False)
+                if rows and target["type"] != "MATERIAL_SN":
+                    if previous and previous.get("rows"):
+                        previous["error"] = "3074_TARGET_CONTRADICTION"
+                    else:
+                        state["source_3074"] = {"status": "different_target", "basis": target["basis"]}
+                        state["boards"] = []
+                else:
+                    # A later incomplete page cannot replace previously observed evidence.
+                    if not previous or not partial or not previous.get("rows"):
+                        state["source_3074"] = {"status": "partial" if partial else "complete",
+                                               "rows": rows, "basis": target["basis"]}
+                    cycles = temporal.ciclos_fisicos_do_material(state["source_3074"]["rows"], require_clock=True)
+                    state["boards"] = list(dict.fromkeys(c["pcba_sn"] for c in cycles))
+            except Exception as exc:
+                if not previous or not previous.get("rows"):
+                    state["source_3074"] = {"status": "unavailable", "error": type(exc).__name__}
+            checkpoint("3074")
+
+        pending = component_history_progress(state)["pending"]
+        if pending:
+            view2114 = session_object(tela2114_mod.Tela2114(browser._target, engine_dir))
+            for board in pending:
+                try:
+                    nav.ensure_2114()
+                    result = view2114.consultar(board, complete_history=True)
+                    rows = result.get("rows")
+                    if (temporal.normalizar_sn(result.get("query_sn")) != board or not isinstance(rows, list)
+                            or any(temporal.normalizar_sn(row.get("Lot Id")) != board for row in rows)
+                            or not rows and result.get("no_data") is not True
+                            or rows and result.get("no_data") is True):
+                        raise ValueError("2114_SCOPE_UNCONFIRMED")
+                    status = ("complete" if result.get("coverage") == "complete" and
+                              result.get("native_total") == len(rows) else "partial")
+                    current = state["histories"].get(board) or {}
+                    if status == "complete" or len(rows) >= len(current.get("rows") or []):
+                        state["histories"][board] = {"coverage": status, "rows": rows, "model": result.get("model")}
+                except Exception as exc:
+                    old = state["histories"].setdefault(board, {"coverage": "unavailable", "rows": []})
+                    old["error"] = type(exc).__name__
+                checkpoint("2114")
+    finally:
+        browser.disconnect()
+
+
+def build_component_history(state):
+    from collections import Counter, defaultdict
+    from core import temporal_3074 as temporal
+    from core.failure_taxonomy import compare, describe
+    from repair_association import classify_3012_for_occurrence
+
+    source = state.get("source_3074") or {}
+    cycles = temporal.ciclos_fisicos_do_material(source.get("rows"), require_clock=True)
+    timed = [c for c in cycles if c.get("bind_time_utc") and not c.get("interval_unverified")]
+    latest = None
+    for idx, cycle in enumerate(timed, 1):
+        cycle["use_number"] = idx
+        if latest and (not latest.get("unbind_time_utc") or cycle["bind_time_utc"] < latest["unbind_time_utc"]):
+            latest["overlap"] = cycle["overlap"] = True
+        if latest is None or latest.get("unbind_time_utc") and (
+                not cycle.get("unbind_time_utc") or cycle["unbind_time_utc"] > latest["unbind_time_utc"]):
+            latest = cycle
+    reads = state["histories"]
+    histories = {board: reads[board]["rows"] for board in state["boards"] if board in reads}
+    links = temporal.falhas_durante_vinculos_do_material(cycles, histories, detailed=True)
+    progress = component_history_progress(state)
+    rows_by_cycle = {id(c): [] for c in cycles}
+    by_mode = {}
+    confirmed = set()
+    unknown = set()
+    identities = {board: Counter((str(h.get("Defect Code") or "").strip().upper(),
+                                   temporal.defect_time_to_utc(h.get("Defect Time"))) for h in rows)
+                  for board, rows in histories.items()}
+    repair_index = defaultdict(list)
+    for board, evidence in state["repairs"].items():
+        for row in evidence["rows"]:
+            instant = temporal._material_clock(row.get("defect_time"), temporal.defect_time_to_utc)
+            if instant:
+                repair_index[(board, str(row.get("defect_code") or "").strip().upper(), instant)].append(row)
+    for group, rows in links.items():
+        for event in rows:
+            cycle, h, board = event["cycle"], event["history"], event["pcba_sn"]
+            relation = {"proven": "during", "candidates": "unknown"}.get(group, event.get("temporal_relation"))
+            if relation == "during" and (cycle.get("overlap") or cycle.get("status_conflict")):
+                relation = "unknown"
+            code, desc = h.get("Defect Code"), h.get("Defect Description")
+            instant = event["defect_time_utc"]
+            entry = {"temporal_relation": relation, "defect_code": code, "defect_desc": desc,
+                     "defect_time": instant, "station": h.get("Defect Oper"), "hist_seq": h.get("Defect Hist Seq"),
+                     "repairs": []}
+            identity = (str(code or "").strip().upper(), temporal.defect_time_to_utc(instant))
+            if identity[0] and instant and identities[board][identity] == 1:
+                exact = {"pcba_sn": board, "defect_code": code, "defect_time": instant}
+                for row in repair_index.get((board, *identity), []):
+                    match = classify_3012_for_occurrence(exact, row)
+                    if match["association"] == "exact_identity_candidate":
+                        entry["repairs"].append({k: row.get(k) for k in (
+                            "pcba_sn", "repair_user", "repair_user_name", "repair_comment", "repair_time", "raw")})
+            rows_by_cycle[id(cycle)].append(entry)
+            if relation == "during":
+                confirmed.add((board, event["occurrence_index"]))
+                mode = describe(code, desc)
+                if mode["code"] and not mode["negative"] and not mode["ambiguous"]:
+                    by_mode.setdefault(mode["code"], []).append((board, entry))
+            elif relation == "unknown":
+                unknown.add((board, event["occurrence_index"]))
+
+    recurrences = []
+    for mode, related in by_mode.items():
+        boards = list(dict.fromkeys(board for board, _ in related))
+        first = related[0][1]
+        if len(boards) > 1 and all(compare(first["defect_code"], first["defect_desc"],
+                entry["defect_code"], entry["defect_desc"])["classification"] == "EXACT" for _, entry in related):
+            recurrences.append({"mode": mode, "pcba_count": len(boards)})
+            for _, entry in related:
+                entry["recurrence"] = mode
+
+    for cycle in cycles:
+        read = reads.get(cycle["pcba_sn"]) or {}
+        cycle["history_coverage"] = read.get("coverage", "pending")
+        cycle["board_model_2114"] = read.get("model")
+        cycle["failures"] = sorted(rows_by_cycle[id(cycle)], key=lambda h: (not h["defect_time"], h["defect_time"] or ""))
+
+    open_ = [c for c in cycles if c["iss_status_now"] == "Y"]
+    active = open_[0]["pcba_sn"] if len(open_) == 1 and open_[0].get("use_number") and not any(
+        open_[0].get(k) for k in ("unbind_time_utc", "overlap", "status_conflict")) else None
+    closed = bool(cycles) and all(c["iss_status_now"] == "N" and not c.get("status_conflict") for c in cycles)
+    complete = progress["discovery"] == "complete" and not progress["pending"]
+    material_type = {str(r.get(k)).strip() for r in source.get("rows") or []
+                     for k in ("Material Type", "Material Desc") if r.get(k)}
+    return {"query_material_sn": state["sn"], "material_type": next(iter(material_type)) if len(material_type) == 1 else None,
+            "observed_cycles": cycles, "known_use_count": len(timed) if timed or (complete and not cycles) else None,
+            "during_count": len(confirmed) if confirmed or (complete and not unknown) else None,
+            "unknown_count": len(unknown - confirmed),
+            "recurrences": recurrences, "active_pcba": active if complete or progress["discovery"] == "complete" else None,
+            "current_binding": ("bound" if active else "unbound" if closed else "unknown")
+                if progress["discovery"] == "complete" else "unknown",
+            "coverage": "complete" if complete else "partial", "progress": progress}
 
 
 def attach_independent_mounting_evidence(views, selection_state, selected_usage,

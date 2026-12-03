@@ -1,6 +1,6 @@
 import {buildReuseCohorts,filterReuseCohorts,analysisScope2114} from './data/reuse-cohorts.mjs';
 import {reuseHistoryIdentity} from './data/reuse-history-timeline.mjs';
-import {renderReuseHistoryTimeline} from './console-reuse-history-timeline.mjs';
+import {renderReuseHistoryTimeline,paginateReuseHistory} from './console-reuse-history-timeline.mjs';
 import {a6900TechnicianFor} from './data/a6900-technician.mjs';
 import {projectRepairTechnicianNames} from './console-sn-repair-evidence.mjs';
 import {escapeHtml as esc} from './evidence-view.mjs';
@@ -19,7 +19,10 @@ const metricLabel=(kind,key)=>kind==='pcbas'?({
  known_mountings:t('Componentes com usos físicos 3074 conhecidos','Components with known 3074 physical uses'),
  known_reused_mountings:t('Componentes com 2+ usos físicos 3074','Components with 2+ physical 3074 uses'),
  prior_failure:t('Componentes em PCBAs com falha histórica','Components on boards with historical failure'),
- same_failure:t('Componentes com a mesma falha em PCBAs distintas','Components with the same failure across boards')
+ same_failure:t('Componentes com a mesma falha no histórico','Components with the same failure in history'),
+ same_family:t('Componentes com falha da mesma família','Components with a defect in the same family'),
+ same_failure_temporal:t('Mesma falha com anterioridade comprovada','Exact failure with proven earlier occurrence'),
+ same_failure_unproven:t('Mesma falha com ordem indeterminada','Exact failure with unproven order')
 }[key]||labels()[key]);
 const boardBasisLabel=r=>r.use_basis==='3074_OWN_PCBA_CYCLES'
  ?t('Ciclos próprios observados na 3074','Observed own 3074 mounting cycles')
@@ -37,7 +40,7 @@ const boardBasisLabel=r=>r.use_basis==='3074_OWN_PCBA_CYCLES'
 // Keep exactly one first/second+/unknown partition for BOTH physical populations.
 // A component's association with a defective board remains in its detail; it
 // must not replace the missing first-use population in the overview.
-export const reuseOverviewMetrics={pcbas:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','unknown_use'],components:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','unknown_use']};
+export const reuseOverviewMetrics={pcbas:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','unknown_use'],components:['observed','first_use','reused','known_mountings','known_reused_mountings','prior_failure','same_failure','same_family','same_failure_temporal','same_failure_unproven','unknown_use']};
 // Display one fault per PCBA and exact MES failure identity, but retain every
 // underlying 2114 Hist Seq / 3028 occurrence in the expandable evidence.
 // Each 2114 Hist Seq or 3028 occurrence gets its own historical row.
@@ -124,24 +127,26 @@ function sourceAudit(r,rowKind){
  return `<details data-component-source-audit><summary>${t('Auditoria técnica dos registros originais (3074/2114/3028)','Technical audit of original records (3074/2114/3028)')} · ${uniqueEvidence.length}</summary>${records}${histories}</details>`;
 }
 // Compatibility entry points: both now render the same source-event table.
-export function renderComponentComparisonTable(groups=[],{repairs=[],operators=[],status={}}={}){
+export function renderComponentComparisonTable(groups=[],{repairs=[],operators=[],status={},identitySource,identityNames=[]}={}){
  const failures=groups.flatMap(group=>(group.observations||[]).map(row=>({...row,
   pcba_sn:row.pcba_sn||group.pcba_sn,source_view:row.source_view||'2114'})));
  const bindings=[...new Map(groups.flatMap(g=>g.bindings||[{pcba_sn:g.pcba_sn,role:g.role}])
   .map(binding=>{const {failures,...evidence}=binding;return [JSON.stringify(evidence),evidence];})).values()];
  const stored=failures.flatMap(e=>e.repair_evidence_3012||[]);
- return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,bindings},{status});
+ return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,bindings,identitySource,identityNames},{status});
 }
-export function renderBoardComparisonTable(board={}, {repairs=[],operators=[],status={}}={}){
+export function renderBoardComparisonTable(board={}, {repairs=[],operators=[],status={},identitySource,identityNames=[]}={}){
  const history=Array.isArray(board.history_2114)&&board.history_2114.length?board.history_2114:(board.prior_events||[]);
  const failures=[...history.map(e=>({...e,pcba_sn:e.pcba_sn||board.sn,source_view:'2114'})),
-  ...(board.events||[]).map(e=>({...e,pcba_sn:e.pcba_sn||board.sn,source_view:'3028'}))];
+  ...(board.events||[]).map(e=>({...e,pcba_sn:e.pcba_sn||board.sn,source_view:'3028',
+   proven_use_index:board.use_lower_bound?null:board.use_index,
+   current_comparison:board.current_failure_relations?.find(r=>r.event===e)?.classification}))];
  const stored=failures.flatMap(e=>e.repair_evidence_3012||[]);
- return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,pcbas:[board.sn||failures[0]?.pcba_sn].filter(Boolean)},{board:true,status});
+ return renderReuseHistoryTimeline({failures,repairs:[...stored,...repairs],operators,pcbas:[board.sn||failures[0]?.pcba_sn].filter(Boolean),identitySource,identityNames},{board:true,status});
 }
-export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators}={}){
+export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022Operators,cachedReuseTechnicianNames,canReadLocal=()=>true}={}){
  let selection=null,filters={};
- const all=buildReuseCohorts(snapshot),options=(key,values)=>`<select name="${key}"><option value="">${t('Todos','All')}</option>${[...new Set(values.filter(Boolean))].sort().map(v=>`<option${filters[key]===v?' selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select>`;
+ const all=buildReuseCohorts(snapshot,{}, {normalizeMaterialTypes:true}),options=(key,values)=>`<select name="${key}"><option value="">${t('Todos','All')}</option>${[...new Set(values.filter(Boolean))].sort().map(v=>`<option${filters[key]===v?' selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select>`;
  function render(){
   const model=filterReuseCohorts(all,filters),names=labels();
   // Uncollected/partial evidence must not be rendered as a verified zero-failure cohort.
@@ -212,13 +217,13 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
   }
   host.innerHTML=`<h4>${metricLabel(kind,metric)} · ${rows.length} ${t('itens observados','observed items')}</h4><p>${scope?t('Placas distintas da 3028 nesta revisão. A consulta ou cobertura integral dos históricos 3074/2114 precisa de comprovação independente.','Distinct boards in this revision’s 3028. Actual historical query/coverage of 3074/2114 requires separate evidence.'):t('Associação e recorrência não confirmam causa. Horários abaixo são registros MES, não horários de produção comprovados.','Association and recurrence do not confirm cause. Times below are MES records, not proven production times.')}</p>${rows.map(r=>`<details data-cohort-row><summary>${esc(r.sn)} · ${esc(r.item_type||'PCBA')} · ${r.use_index?`${r.use_lower_bound?t('pelo menos ','at least '):''}${r.use_index}º ${t('uso','use')}`:r.known_mounting_cycles
  ?t('uso na falha não determinado · ','use at failure unknown · ')+r.known_mounting_cycles+' '+t('uso(s) físico(s) 3074 conhecidos','known physical 3074 uses')
- :t('uso não determinado','use unknown')}</summary><p>CPH: ${esc(r.products.join(', ')||'—')} · PN: ${esc(r.part_numbers.join(', ')||'—')} · ${t('PCBAs anteriores','Previous PCBAs')}: ${esc(r.previous_pcbas.join(', ')||'—')}</p><p>${t('Falhas atuais','Current failures')}: ${r.events.length} · ${rowKind==='components'?t('Registros de falha nas PCBAs vinculadas','Failure records on linked boards')+': '+r.binding_history.reduce((sum,b)=>sum+b.failures.length,0):t('Falhas históricas','Historical failures')+': '+r.prior_events.length} · ${t('Mesma falha','Same failure')}: ${r.same_failure?t('sim','yes'):t('não comprovada','not proven')}${r.use_conflict?' · '+t('Usos divergentes: consultar evidências','Conflicting uses: inspect evidence'):''}</p>
+ :t('uso não determinado','use unknown')}</summary><p>CPH: ${esc(r.products.join(', ')||'—')} · PN: ${esc(r.part_numbers.join(', ')||'—')} · ${t('PCBAs anteriores','Previous PCBAs')}: ${esc(r.previous_pcbas.join(', ')||'—')}</p><p>${t('Falhas atuais','Current failures')}: ${r.events.length} · ${rowKind==='components'?t('Registros de falha nas PCBAs vinculadas','Failure records on linked boards')+': '+r.binding_history.reduce((sum,b)=>sum+b.failures.length,0):t('Falhas históricas','Historical failures')+': '+r.prior_events.length} · ${t('Mesma falha atual','Same as current failure')}: ${r.same_failure?t('sim','yes'):t('não comprovada','not proven')}${r.use_conflict?' · '+t('Usos divergentes: consultar evidências','Conflicting uses: inspect evidence'):''}</p>
   ${rowKind==='components'&&r.known_mounting_cycles?`<p data-material-known-cycles><strong>${t('Usos físicos do Material SN observados na 3074','Physical Material SN uses observed in 3074')}:</strong> ${r.known_mounting_cycles}. ${t('O histórico físico conhecido não determina em qual uso estava o componente na falha investigada.','Known physical history does not establish which use coincided with this defect.')}</p>`:''}
   ${rowKind==='pcbas'&&r.known_mounting_cycles?`<p data-pcba-known-cycles><strong>${t('Ciclos físicos da própria PCBA, comprovados na 3074','Own-PCBA physical mounting cycles proven by 3074')}:</strong> ${r.known_mounting_cycles}. ${t('É o total observado de ciclos da placa; não significa que ela estivesse nesse uso no instante da falha.','This is the known number of board cycles, not necessarily the use number at the failure time.')}</p>`:''}
   ${rowKind==='pcbas'&&r.use_basis?`<p data-pcba-reuse-proof><strong>${t('Classificação física','Physical classification')}:</strong> ${esc(boardBasisLabel(r))}${r.process_reuse_evidence?.returns.length?' · '+r.process_reuse_evidence.returns.map(x=>esc((x.dismantle_type||'2114')+' → '+(x.production_station||'3022')+' ('+formatFactoryDateTime(x.production_time)+')')).join('; '):''}</p>`:''}
   ${rowKind==='pcbas'&&r.unproven_use_context?`<p class="mes-context" data-pcba-use-limits>${t('Evidências encontradas para esta PCBA','Evidence found for this board')}: 2114 · ${r.unproven_use_context['2114_records']} ${t('registros','records')} (${r.unproven_use_context['2114_dismantlings']} ${t('desmontagens registradas','dismantling scopes')}); 3022 · ${r.unproven_use_context['3022_process_passages']} ${t('passagens','passages')} / ${r.unproven_use_context['3022_correlations']} ${t('correlações','correlations')}. ${t('Isso não permite afirmar primeiro uso nem segundo uso sem uma montagem comprovada.','These facts alone cannot establish first or second physical use.')}</p>`:''}
   ${rowKind==='pcbas'?renderBoardComparisonTable(timelineBoard(r),{operators:snapshot.process_timeline?.events||[]}):''}
-  ${rowKind==='components'&&r.binding_history?.length?`<section data-component-binding-history><h5>${t('Todos os vínculos 3074 e históricos 2114 disponíveis','All 3074 bindings and available 2114 histories')} · ${r.binding_history.length} ${t('PCBAs vinculadas/investigadas','linked/investigated boards')}</h5><p class="mes-context" data-component-at-candidate-note>${t('Eventos 2114, 3028, 3012 e 3022 permanecem independentes na mesma timeline; nenhum reparo é atribuído à Hist Seq por PCBA + código.','2114, 3028, 3012 and 3022 events remain independent in one timeline; board + code never assigns a repair to Hist Seq.')}</p>
+  ${rowKind==='components'&&r.binding_history?.length?`<section data-component-binding-history><h5>${t('Todos os vínculos 3074 e históricos 2114 disponíveis','All 3074 bindings and available 2114 histories')} · ${r.binding_history.length} ${t('PCBAs vinculadas/investigadas','linked/investigated boards')}</h5><p class="mes-context" data-component-at-candidate-note>${t('Uma linha por PCBA e código de falha. Outros atendimentos, análises sem associação e passagens AT ficam em Evidências técnicas. O traço indica campo sem valor no registro exibido.','One row per board and defect code. Other interventions, unlinked analyses and AT visits are in Technical evidence. A dash indicates a missing value in the displayed record.')}</p>
   <p>${t('Recorrência neste indicador = mesmo código de falha em pelo menos duas PCBAs distintas que tiveram vínculo 3074 com este SN. Repetições na mesma placa contam uma placa; associação não prova causa nem o instante de montagem.','Here recurrence means the same defect code on at least two different boards linked to this physical SN in 3074. Repetitions on one board count once; association does not prove cause or mounting time.')}</p>
   ${r.cross_board_recurrences?.length?`<p data-component-cross-board-recurrence><strong>${t('Mesma falha em PCBAs distintas','Same failure across different boards')}:</strong> ${r.cross_board_recurrences.map(group=>esc((group.defect_desc||group.defect_code)+' · '+group.pcba_count+' '+t('PCBAs','boards')+' ('+group.pcbas.join(', ')+')')).join(' · ')}</p>`:''}
   ${renderComponentComparisonTable(timelineComponent(r),{operators:snapshot.process_timeline?.events||[]})}</section>`:''}
@@ -244,7 +249,36 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
    const rawHistory=displayHistory.get(binding.pcba_sn)||[];
    const rawCurrent=displayCurrent.get(binding.pcba_sn)||[];
    const failures=rawHistory.length||rawCurrent.length
-    ?[...rawHistory.map(h=>({...h,source_view:'2114'})),...rawCurrent.map(h=>({...h,source_view:'3028'}))]:binding.failures;
+    ?[...rawHistory.map(h=>({...h,source_view:'2114'})),...rawCurrent.map(h=>({...h,source_view:'3028'}))]:binding.failures.map(f=>({...f}));
+   const byRecord=new Map();
+   for(const relation of row.historical_failure_relations||[]){
+    if(relation.pcba_sn!==binding.pcba_sn)continue;
+    const key=JSON.stringify([relation.record_id,relation.hist_seq,relation.defect_code,relation.defect_time||null]);
+    const previous=byRecord.get(key);
+    const rank=r=>((r.chronology.startsWith('prior_')?2:r.previous_binding&&r.chronology==='undetermined'?1:0)*4)+
+      ['UNKNOWN','OTHER','SIMILAR','EXACT'].indexOf(r.classification);
+    if(!previous||rank(relation)>rank(previous))byRecord.set(key,relation);
+   }
+   for(const failure of failures){
+    const recurrence=(row.cross_board_recurrences||[]).find(g=>
+     g.pcbas.includes(binding.pcba_sn)&&compareFailures(g.defect_code,g.defect_desc,failure.defect_code,failure.defect_desc).classification==='EXACT');
+    if(recurrence)failure.recurrence_pcba_count=recurrence.pcba_count;
+    if(failure.source_view==='2114'){
+     const rawSeq=failure.hist_seq??failure['Defect Hist Seq'],seq=rawSeq==null||rawSeq===''?null:Number(rawSeq);
+     const relation=byRecord.get(JSON.stringify([failure.record_id||null,seq,failure.defect_code||failure['Defect Code'],failure.defect_time||failure['Defect Time']||null]));
+     if(relation){
+      failure.current_comparison=relation.classification;
+      failure.comparison_chronology=relation.chronology;
+      failure.mounted_at_historical_failure=relation.mounted_at_historical_failure;
+     }
+    }
+    if(failure.source_view==='3028'){
+     const explicit=row.current_failure_relations?.find(r=>r.event.pcba_sn===failure.pcba_sn&&
+       ((failure.occurrence_id&&r.event.occurrence_id===failure.occurrence_id)||
+        (failure.defect_key&&r.event.defect_key===failure.defect_key)));
+     if(explicit){failure.current_comparison=explicit.classification;failure.proven_use_index=row.use_index;}
+    }
+   }
    const own=(row.evidence||[]).filter(ref=>ref.source_view==='3074'&&boardOf(ref.raw||{})===binding.pcba_sn);
    if(!own.length)return [{...binding,failures}];
    return own.map(ref=>({...binding,...ref.raw,pcba_sn:binding.pcba_sn,
@@ -253,21 +287,30 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
   });
   return consolidateComponentHistory(bindings);
  }
- const repairCache=new Map(),operatorCache=new Map(),loaded=new WeakSet();
+ const baseStatus=Object.fromEntries(['3074','2114'].map(view=>[view,
+  snapshot.coverage?.sources?.[view]?.status||snapshot.coverage?.datasets?.[view==='3074'?'material_reuse':'pcba_history']?.status||'unknown']));
+ const nameCache=new Map();
+ const repairCache=new Map(),operatorCache=new Map(),loaded=new WeakSet(),loading=new WeakSet();
  const cached=(cache,read,board)=>{
-  if(!cache.has(board))cache.set(board,typeof read==='function'
-   ?Promise.resolve().then(()=>read({sn:board,limit:5000}))
-    .then(rows=>({rows:Array.isArray(rows)?rows:[],status:Array.isArray(rows)?'loaded':'error'}))
-    .catch(()=>({rows:[],status:'error'}))
-   :Promise.resolve({rows:[],status:'not_loaded'}));
-  return cache.get(board);
+  if(cache.has(board))return cache.get(board);
+  if(typeof read!=='function'||!canReadLocal())return {rows:[],status:'not_loaded'};
+  const request=Promise.resolve().then(()=>read({sn:board,limit:5000})).then(rows=>{
+   if(!Array.isArray(rows))throw Error('Invalid local history');
+   return {rows,status:'loaded'};
+  }).catch(()=>{
+   cache.delete(board);
+   return {rows:[],status:'error'};
+  });
+  cache.set(board,request);
+  return request;
  };
  function wireReuseHistoryTimeline(host,rows,rowKind){
   [...host.querySelectorAll('details[data-cohort-row]')].forEach((detail,index)=>detail.addEventListener('toggle',async()=>{
-   if(!detail.open||loaded.has(detail))return;
-   loaded.add(detail);
+   if(!detail.open||loaded.has(detail)||loading.has(detail))return;
    const row=rows[index],target=detail.querySelector('[data-reuse-history-timeline]');
    if(!row||!target)return;
+   loading.add(detail);
+   paginateReuseHistory(target);
    const groups=rowKind==='components'?timelineComponent(row):null;
    const boards=rowKind==='components'?[...new Set(groups.map(g=>g.pcba_sn))]:[row.sn];
    const results=await Promise.all(boards.map(async board=>{
@@ -275,19 +318,38 @@ export function mountReuseCohorts(root,snapshot,{cachedRepairHistory,cached3022O
      cached(repairCache,cachedRepairHistory,board),cached(operatorCache,cached3022Operators,board)]);
     return {board,repairs,operators};
    }));
-   if(!detail.isConnected)return;
-   // Cache rows remain historical source observations. Never filter repairs by
-   // fault code or attach them to 2114; even a different repair code is visible.
-   const repairs=results.flatMap(r=>r.repairs.rows.filter(e=>boardOf(e)===r.board));
+   if(!detail.isConnected){loading.delete(detail);return;}
+   const localScope=rows=>rows.map(e=>snapshot.source_id&&!e.source_id&&!e.provenance?.source_id
+    ?{...e,source_id:snapshot.source_id}:e);
+   const repairs=localScope(results.flatMap(r=>r.repairs.rows.filter(e=>boardOf(e)===r.board)));
    const operators=[...(snapshot.process_timeline?.events||[]),
-    ...results.flatMap(r=>r.operators.rows.filter(e=>boardOf(e)===r.board))];
-   const status=Object.fromEntries(['3012','3022'].map(view=>{
+    ...localScope(results.flatMap(r=>r.operators.rows.filter(e=>boardOf(e)===r.board)))];
+   const status={...baseStatus,...Object.fromEntries(['3012','3022'].map(view=>{
     const source=view==='3012'?'repairs':'operators';
     return [view,results.some(r=>r[source].status==='error')?'error':
-     results.every(r=>r[source].status==='loaded')?'loaded':'not_loaded'];
-   }));
-   target.outerHTML=rowKind==='components'?renderComponentComparisonTable(groups,{repairs,operators,status}):
-    renderBoardComparisonTable(timelineBoard(row),{repairs,operators,status});
+     results.every(r=>r[source].status==='loaded')?'loaded':
+     snapshot.coverage?.sources?.[view]?.status==='not_collected'?'not_collected':'not_loaded'];
+   }))};
+   const identitySource=snapshot.source_id;
+   const evidence=boards.flatMap(board=>[...(displayCurrent.get(board)||[]),...(displayHistory.get(board)||[])]);
+   const identities=[...repairs,...evidence,...evidence.flatMap(row=>row.repair_evidence_3012||[])];
+   const users=[...new Set(identities.map(row=>String(row.repair_user||row['Repair User']||'').trim().toUpperCase())
+    .filter(user=>/^[A-Z0-9][A-Z0-9._@-]{0,63}$/.test(user)))];
+   const missing=users.filter(user=>!nameCache.has(user));
+   let namesReady=true;
+   if(missing.length&&identitySource&&canReadLocal()&&typeof cachedReuseTechnicianNames==='function'){
+    try{
+     const known=await cachedReuseTechnicianNames({source_id:identitySource,users:missing});
+     for(const user of missing)nameCache.set(user,known.filter(witness=>witness.source_id===identitySource&&witness.operator_id===user));
+    }catch{namesReady=false;}
+   }
+   loading.delete(detail);
+   if(!detail.isConnected)return;
+   const identityNames=users.flatMap(user=>nameCache.get(user)||[]);
+   if(namesReady&&status['3012']==='loaded'&&status['3022']==='loaded')loaded.add(detail);
+   target.outerHTML=rowKind==='components'?renderComponentComparisonTable(groups,{repairs,operators,status,identitySource,identityNames}):
+    renderBoardComparisonTable(timelineBoard(row),{repairs,operators,status,identitySource,identityNames});
+   paginateReuseHistory(detail.querySelector('[data-reuse-history-timeline]'));
   }));
  }
 

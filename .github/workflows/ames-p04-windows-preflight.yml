@@ -4,10 +4,13 @@ on:
     branches:
       - work/ames-p08-generation-reconciliation-20261118
       - work/ames-complete-candidate-20261118
+      - work/ames-windows-installation-20261118
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   policy-and-stdlib:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
@@ -24,6 +27,7 @@ jobs:
           python3 -B scripts/agent-p04-compatibility.test.py -v
           python3 -B scripts/agent-p04-preservation.test.py -v
   windows-compatibility:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     strategy:
       fail-fast: false
       matrix:

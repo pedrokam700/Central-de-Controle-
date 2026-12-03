@@ -245,7 +245,7 @@ class Tela2114:
         except Exception:
             return None
 
-    def consultar(self, pcba_sn, timeout_s=15.0, empty_confirm_s=1.8):
+    def consultar(self, pcba_sn, timeout_s=15.0, empty_confirm_s=1.8, *, complete_history=False):
         pcba_sn = normalizar_sn(pcba_sn)
         if not pcba_sn:
             raise ValueError("PCBA/SN vazio.")
@@ -317,6 +317,20 @@ class Tela2114:
                 if matching and loading is not True:
                     if armed_grid:
                         self._query_response_tracker(page, armed_grid, "dispose")
+                    coverage = {}
+                    if complete_history:
+                        total = grid.get("store_total_count")
+                        full = type(total) is int and total == len(matching) == len(rows)
+                        if type(total) is int and total > len(rows) and len(matching) == len(rows):
+                            from ames.tela_3074 import Tela3074
+                            frames = [frame for frame in page.frames if frame.url == grid.get("frame_url")]
+                            if len(frames) == 1:
+                                paged = Tela3074._collect_remaining_pages(
+                                    frames[0], grid, pcba_sn, timeout_s - (time.time() - start),
+                                    input_name="snImei", row_key="Lot Id")
+                                matching = paged["rows"]
+                                full = paged["pagination"]["status"] == "complete" and len(matching) == total
+                        coverage = {"coverage": "complete" if full else "partial", "native_total": total}
                     enriched = []
                     for row in matching:
                         item = dict(row)
@@ -338,6 +352,7 @@ class Tela2114:
                         "rows": enriched,
                         "summary": resumir_historico(enriched),
                         "no_data": False,
+                        **coverage,
                     }
                     return result
 
@@ -374,6 +389,7 @@ class Tela2114:
                             "rows": [],
                             "summary": resumir_historico([]),
                             "no_data": True,
+                            **({"coverage": "complete", "native_total": 0} if complete_history else {}),
                         }
                 else:
                     empty_since = None

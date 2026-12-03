@@ -40,6 +40,17 @@ exec(compile(subprocess.check_output(['git','show','b8a2b1e00193e2d5493d0fd14bfc
 LINE='TAN10101'
 
 class Equivalent(unittest.TestCase):
+    def assertSameEstablishedProjection(self, actual, baseline):
+        # The v15 repair fields have a separate positive SQLite contract.
+        # In these unchanged data fixtures the new projection identity is
+        # the only permitted difference. Compare everything else strictly.
+        self.assertEqual(actual['projection_version'],15)
+        self.assertEqual(baseline['projection_version'],14)
+        self.assertRegex(actual['content_hash'],r'^[0-9a-f]{64}$')
+        self.assertNotEqual(actual['content_hash'],baseline['content_hash'])
+        body=lambda row: {k:v for k,v in row.items() if k not in ('projection_version','content_hash')}
+        self.assertEqual(body(actual),body(baseline))
+
     def test_unicode_cache_is_bounded_and_preserves_policy_changes_and_long_source_text(self):
         descriptions=['câmera frontal failed','rear camera fault','sem falha','camera frontal traseira',
                       'GPS/WIFI failed','Sensor de proximidade','显示屏','UNKNOWN',None,False,['camera'],{'camera':1},'CÂMERA '*1000]
@@ -112,7 +123,9 @@ class Equivalent(unittest.TestCase):
             with old.connect() as a,new.connect() as b:
                 self.assertEqual([dict(r) for r in a.execute('SELECT * FROM material_reuse ORDER BY id')],
                                  [dict(r) for r in b.execute('SELECT * FROM material_reuse ORDER BY id')])
-            self.assertEqual(canonical.export_revision(new,sid,LINE),old_canonical.export_revision(old,sid,LINE))
+            actual=canonical.export_revision(new,sid,LINE)
+            self.assertSameEstablishedProjection(actual,old_canonical.export_revision(old,sid,LINE))
+            self.assertEqual(canonical.export_revision(new,sid,LINE),actual)
 
     def test_contexts_have_identical_rows_for_UTC_local_legacy_keys_duplicates_and_conflicts(self):
         rng=random.Random(89090)
@@ -162,8 +175,13 @@ class Equivalent(unittest.TestCase):
             old,new=stores
             expected=old_canonical.export_revision(old,sid,LINE)
             actual=canonical.export_revision(new,sid,LINE)
-            self.assertEqual(actual,expected)
-            self.assertEqual(canonical.history_index(new,LINE),old_canonical.history_index(old,LINE))
+            self.assertSameEstablishedProjection(actual,expected)
+            expected_index=old_canonical.history_index(old,LINE)
+            self.assertEqual(expected_index[0]['content_hash'],expected['content_hash'])
+            self.assertEqual(expected_index[0]['snapshot_revision'],actual['snapshot_revision'])
+            expected_index[0]['content_hash']=actual['content_hash']
+            self.assertEqual(canonical.history_index(new,LINE),expected_index)
+            self.assertEqual(canonical.export_revision(new,sid,LINE),actual)
             self.assertEqual(canonical.read_revision(new,sid,LINE,1),parent)
             with new.connect() as con:
                 self.assertEqual(diagnostics.export_diagnostics(con,sid,LINE,canonical.source_id(new),records,contexts),

@@ -4,10 +4,13 @@ on:
     branches:
       - work/ames-p08-generation-reconciliation-20261118
       - work/ames-complete-candidate-20261118
+      - work/ames-windows-installation-20261118
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   linux-generations:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -26,6 +29,7 @@ jobs:
       - name: Read-only source inventory versus EEDACC65 no builder no archive
         run: python3 -B scripts/audit/package-source-inventory.py
   windows-generations:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/work/ames-windows-installation-20261118'
     runs-on: windows-2025
     timeout-minutes: 10
     env:

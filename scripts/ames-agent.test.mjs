@@ -70,6 +70,22 @@ test('scope validates exact lines, supported profiles and limits',()=>{
   assert.deepEqual(collectionScope({...scope,lines:[line,line]}),scope);
   for(const patch of [{lines:[]},{lines:['1']},{performance:'turbo'},{max_pcbas:-1},{max_failures:1.5},{defect_codes:['']}])assert.throws(()=>collectionScope({...scope,...patch}));
 });
+test('component lookup sends only the exact SN and remains separate from the PCBA result',async()=>{
+  const h=harness();
+  h.routes['v2/capabilities'].component_history=true;
+  h.routes['sn-lookup']={id:'C',kind:'sn_lookup',status:'queued'};
+  const result={lookup_mode:'component',sn:'LAB-MAT',component_progress:{identified:31,completed:29}};
+  h.routes['jobs/C']={id:'C',kind:'sn_lookup',status:'running',result};
+  await h.client.connect();
+  await h.client.collect('component',{sn:' LAB-MAT '});
+  const request=h.calls.find(c=>c.key==='sn-lookup').body;
+  assert.deepEqual(request,{sn:'LAB-MAT',lookup_mode:'component',include_3012:false,request_id:request.request_id});
+  assert.equal(h.store.agent().job.scope.lookup_mode,'component');
+  await h.tick();
+  assert.equal(h.store.agent().resultSource,'component');
+  assert.deepEqual(h.store.agent().job.result,result);
+  h.client.clear();
+});
 test('old agent blocked after fast readiness; real scheduler health required',async()=>{
   const h=harness();h.routes.health.mes_scheduler={};await assert.rejects(h.client.connect(),/patch/);assert.equal(h.store.agent().status,'disconnected');assert.deepEqual(h.calls.map(c=>c.key),['ready','health']);
 });
@@ -270,4 +286,67 @@ test('source capture metadata from exact immutable revision is local, bounded an
   await assert.rejects(h.client.sourceCaptures({...scope,source_view:'3012'}),/inválida/);
   assert.equal(h.calls.length,count);
   h.client.clear();
+});
+
+test('a terminal partial job exposes its sanitized reason and retries by authenticated job ID',async()=>{
+ const h=harness();await h.client.connect();
+ h.routes['jobs/J']={id:'J',kind:'analysis',status:'error',stage:'partial',progress:100,result:{
+  snapshot_ids:{TAN10101:9,TAN10103:10},pending_lines:['TAN10102'],
+  line_errors:{TAN10102:'3028 TAN10102 entre 11:00 e 12:00: agrupado=11, detalhe=15'},
+  start_at:'2026-11-26T07:00:00-03:00',end_at:'2026-11-27T07:00:00-03:00'
+ }};
+ await h.client.collect('previous_day',scope);await h.tick();
+ const {collectionStatus}=await import('../ames/collection-status.mjs');
+ const html=collectionStatus(h.store.agent());
+ assert.match(html,/Concluída parcialmente — 2 de 3 linhas salvas/);
+ assert.match(html,/Linha 2.*agrupado=11, detalhe=15/);
+ assert.doesNotMatch(html,/data-agent-action="retry_pending"/);
+ assert.doesNotMatch(html,/99%|<progress/);
+ await h.client.collect('retry_pending',{});
+ const last=h.calls.filter(c=>c.key==='runs').at(-1).body;
+ assert.deepEqual(last,{preset:'retry_pending',job_id:'J',request_id:last.request_id});
+ h.client.clear();
+});
+
+test('a 3028 receipt from another instance stays historic despite the same database and window',async()=>{
+ const h=harness();
+ h.routes['v2/capabilities'].collector_3028={instance_id:'new'};
+ await h.client.connect();
+ const receipt={job_id:'J',source_id:'test-source',runtime:{instance_id:'old'},
+   revisions:{[line]:{snapshot_id:9,revision:1,content_hash:'a'.repeat(64)}}};
+ h.routes['jobs/J']={id:'J',kind:'analysis',status:'done',result:{
+   snapshot_ids:{[line]:9},start_at:'2026-11-26T07:00',end_at:'2026-11-27T07:00',capture_receipt:receipt}};
+ await h.client.collect('previous_day',scope);await h.tick();
+ assert.equal(h.store.agent().job.collection_summary.instance_verified,false);
+ assert.equal(h.store.agent().job.collection_receipt,null);
+ receipt.runtime.instance_id='new';
+ await h.client.collect('previous_day',scope);await h.tick();
+ assert.equal(h.store.agent().job.collection_receipt.revisions[line].revision,1);
+ assert.equal(h.store.agent().job.collection_summary.instance_verified,true);
+ h.client.clear();
+});
+
+test('3028 encerrada sem linha salva mostra falha terminal em vez de 12% estimados',async()=>{
+ const {collectionStatus}=await import('../ames/collection-status.mjs');
+ const html=collectionStatus({job:{id:'terminal',kind:'analysis',status:'error',stage:'error',progress:12,
+   message:'3028 TAN10102: agrupamento sem confirmação'}});
+ assert.match(html,/Coleta encerrada sem linhas salvas/);
+ assert.match(html,/agrupamento sem confirmação/);
+ assert.doesNotMatch(html,/12%|data-agent-action="retry_pending"/);
+});
+
+test('terminal trace distinguishes preserved sources, counted gaps and unknown quantities',async()=>{
+ const {collectionStatus}=await import('../ames/collection-status.mjs');
+ const job={id:'recover',kind:'deep_trace',status:'done',stage:'partial',progress:100,
+   scope:{trace_mode:'full',include_3012:true},result:{
+   stages:{3074:'preserved',2114:'preserved',3022:'partial',3012:'error'},
+   recovery:{pending:{3022:2,3012:null}}}};
+ const html=collectionStatus({job},{continuation:true});
+ assert.match(html,/Encerrada com pendências/);assert.match(html,/Preservada/);
+ assert.match(html,/3022 · 2 pendentes/);assert.match(html,/3012 · quantidade a confirmar/);
+ assert.match(html,/data-trace-continue/);assert.doesNotMatch(html,/Aguardando|100%|3074: Preservada/);
+ assert.doesNotMatch(collectionStatus({job}),/data-trace-continue/);
+ job.result.stages={3074:'preserved',2114:'preserved',3022:'done',3012:'done'};
+ job.result.recovery.pending={};
+ assert.doesNotMatch(collectionStatus({job},{continuation:true}),/data-trace-continue|Cobertura não comprovada/);
 });

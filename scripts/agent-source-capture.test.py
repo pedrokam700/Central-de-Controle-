@@ -137,6 +137,18 @@ class SourceCaptureTests(unittest.TestCase):
         self.assertEqual({x['source_status'] for x in source_capture.capture_index(self.store,self.sid,LINE)},{'partial'})
         self.assertEqual(len(source_capture.capture_index(self.store,self.sid,LINE)),2)
 
+    def test_every_confirmed_2114_board_can_supply_seed_without_certifying_full_source(self):
+        import partial_retry
+        journal=source_capture.DurablePCBAJournal(self.store,target=self.target,line=LINE,job_id='JOB2114')
+        for i in range(19):
+            self.assertTrue(journal.observe({'stage':'2114','kind':'pcba','pcba':'LAB'+str(i),'status':'COMPLETE',
+                'state':{'result':{'rows':[]}}}))
+        receipts=partial_retry.load_captures(self.store,self.sid,LINE,target=self.target)
+        self.assertEqual(len(partial_retry.verified_2114_items(receipts)),19)
+        self.assertTrue(all(receipt['source_complete'] is False for receipt in receipts))
+        foreign=dict(self.target,period={'mode':'outside'})
+        self.assertEqual(partial_retry.load_captures(self.store,self.sid,LINE,target=foreign),[])
+
     def test_wrong_snapshot_source_period_or_job_fails_before_mutation(self):
         wrongs=[(dict(self.target,source_id='OTHER'),LINE,'3074','GOOD'),
                 (dict(self.target,period={'mode':'today'}),LINE,'3074','GOOD'),

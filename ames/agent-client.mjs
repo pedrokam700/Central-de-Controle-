@@ -145,26 +145,69 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
     if(token!==generation)return;
     try {
       const raw=await request('/jobs/'+encodeURIComponent(id));
+      if(token!==generation)return;
+      if(raw.id!==id){
+        publish({job:{...store.agent().job,status:'error',stage:'error'},
+          error:'Identidade do job divergente. Recibo descartado.'},'job-finished');
+        return;
+      }
       // An operator-triggered 3028 run carries only the immutable IDs and
       // period needed to reopen its exact local revision. Do not copy the
       // full MES dashboard, records, or raw job configuration into UI state.
-      const ids=['analysis','deep_trace'].includes(raw.kind)&&raw.status==='done'&&raw.result?.snapshot_ids;
+      const hasSavedLines=raw.kind==='analysis' && raw.stage==='partial' && raw.status==='error';
+      const ids=['analysis','deep_trace'].includes(raw.kind)&&(raw.status==='done'||hasSavedLines)&&raw.result?.snapshot_ids;
       const collected=ids&&typeof ids==='object'&&!Array.isArray(ids)
         ?Object.fromEntries(LINE_IDS.filter(line=>Number.isSafeInteger(Number(ids[line]))&&Number(ids[line])>0)
           .map(line=>[line,String(ids[line])])):null;
-      const collection_receipt=raw.kind==='analysis'&&collected&&Object.keys(collected).length&&
+      const stored=raw.result?.capture_receipt,cap=store.agent()?.capabilities;
+      const liveRuntime=cap?.collector_3028;
+      const sameInstance=stored?.job_id===id&&typeof stored?.source_id==='string'&&stored.source_id===cap?.source_id&&
+        typeof stored.runtime?.instance_id==='string'&&stored.runtime.instance_id===liveRuntime?.instance_id;
+      const revisions=Object.fromEntries(Object.entries(collected||{}).flatMap(([line,snapshot])=>{
+        const revision=stored?.revisions?.[line];
+        return String(revision?.snapshot_id)===snapshot&&Number.isSafeInteger(revision.revision)&&revision.revision>0&&
+          typeof revision.content_hash==='string'?[[line,{revision:revision.revision,content_hash:revision.content_hash}]]:[];
+      }));
+      const transportReceipt=raw.kind==='analysis'&&collected&&Object.keys(collected).length&&
         typeof raw.result?.start_at==='string'&&typeof raw.result?.end_at==='string'
         ?{snapshot_ids:collected,period_start:raw.result.start_at,period_end:raw.result.end_at}:null;
+      const collection_receipt=transportReceipt&&(liveRuntime?
+        (sameInstance?{...transportReceipt,source_id:stored.source_id,instance_id:stored.runtime.instance_id,
+          snapshot_ids:Object.fromEntries(Object.entries(collected).filter(([line])=>Object.hasOwn(revisions,line))),revisions}:null):
+        transportReceipt);
+      const pending=hasSavedLines?LINE_IDS.filter(line=>raw.result?.pending_lines?.includes(line)&&!collected?.[line]):[];
+      const countFields=['summary_quantity','summary_defective_units','native_grouped_total','native_detail_occurrences','unique_pcbas'];
+      const line_counts=Object.fromEntries((Array.isArray(raw.result?.validations)?raw.result.validations:[])
+        .filter(item=>item?.ok===true&&collected?.[item.line]).map(item=>[item.line,
+          {...Object.fromEntries(countFields.map(field=>[field,Number.isSafeInteger(item[field])&&item[field]>=0?item[field]:null])),
+           varied_group_comment:Array.isArray(item.group_narrative_drift)&&item.group_narrative_drift.length>0,
+           grid_pages:Object.fromEntries(['summary','classification','grouped','detail'].flatMap(grid=>{
+             const pages=item.grid_pages?.[grid];
+             return Number.isSafeInteger(pages)&&pages>0?[[grid,pages]]:[];
+           }))}
+        ]));
+      const collection_summary=transportReceipt?{
+        ...transportReceipt,source_id:stored?.source_id||null,pending_lines:pending,revisions,line_counts,
+        started_at:raw.started_at||raw.created_at||null,instance_verified:!!sameInstance,
+        runtime:stored?.job_id===id?stored.runtime:null,
+        line_errors:Object.fromEntries(pending.map(line=>{
+          const error=raw.result?.line_errors?.[line];
+          // Only projected 3028 validation diagnostics, never a browser stack or raw rows.
+          const safe=typeof error==='string'&&error.startsWith('3028 '+line)&&!/\n|https?:|[\\]|[0-9]{17,}/i.test(error);
+          return [line,safe?error.slice(0,450):'Consulta ou gravação sem confirmação'];
+        }))
+      }:null;
       // Deep trace enriches an existing immutable 3028 snapshot. Its exact
       // local IDs can select the corresponding period after 3074/2114/3022,
       // without copying MES evidence into the source-selection receipt.
       const trace_receipt=raw.kind==='deep_trace'&&collected&&Object.keys(collected).length
         ?{snapshot_ids:collected}:null;
-      publish({...(raw.kind==='sn_lookup'&&raw.result?{resultSource:'sn'}:{}),job:{id:raw.id,kind:raw.kind,status:raw.status,stage:raw.stage,message:raw.message,progress:raw.progress,created_at:raw.created_at,started_at:raw.started_at,finished_at:raw.finished_at,mes_state:raw.mes_state,stage_progress:raw.stage_progress||{},live_events:projectLiveJobEvents(raw.live_events),partial_refresh:raw.partial_refresh||0,scope:raw.scope,error:raw.error,collection_receipt,trace_receipt,result:['sn_lookup','deep_trace'].includes(raw.kind)?raw.result:undefined}}, ['done','error','cancelled','skipped'].includes(raw.status)?'job-finished':'job-poll');
+      const snSource=raw.result?.lookup_mode==='component'?'component':'sn';
+      publish({...(raw.kind==='sn_lookup'&&raw.result?{resultSource:snSource}:{}),job:{id:raw.id,kind:raw.kind,status:raw.status,stage:raw.stage,message:raw.message,progress:raw.progress,created_at:raw.created_at,started_at:raw.started_at,finished_at:raw.finished_at,mes_state:raw.mes_state,stage_progress:raw.stage_progress||{},live_events:projectLiveJobEvents(raw.live_events),partial_refresh:raw.partial_refresh||0,scope:raw.scope,error:raw.error,collection_receipt,collection_summary,trace_receipt,result:['sn_lookup','deep_trace'].includes(raw.kind)?raw.result:undefined}}, ['done','error','cancelled','skipped'].includes(raw.status)?'job-finished':'job-poll');
       const partial=Number(raw.partial_refresh||0),done=['done','error','cancelled','skipped'].includes(raw.status);
       if(done||(partial!==lastPartial&&now()-Math.max(lastRefresh,lastLiveRefreshAttempt)>=LIVE_DATA_REFRESH_INTERVAL_MS)){
         lastLiveRefreshAttempt=now(); // retry budget even when a slow SQLite/HTTP read fails
-        try{await refresh({afterJob:raw.status==='done'&&['analysis','deep_trace'].includes(raw.kind)});lastPartial=partial;}catch(error){if(token!==generation)return;publish({error:error.message});}
+        try{await refresh({afterJob:(raw.status==='done'||hasSavedLines)&&['analysis','deep_trace'].includes(raw.kind)});lastPartial=partial;}catch(error){if(token!==generation)return;publish({error:error.message});}
       }
       // /v2/snapshots intentionally exposes TODAY only. A completed 3028
       // previous-day capture is available through /local-history, not through
@@ -351,7 +394,7 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
     saveConfig:value=>action(async()=>{check();const scope=collectionScope(value);const cfg={configured_lines:scope.lines,performance:scope.performance};const saved=await request('/config',cfg);publish({config:publicConfig(saved?.config||saved)});}),
     collect:(type,value)=>action(async()=>{
       check();if(store.agent().job&&!['done','error','cancelled','skipped'].includes(store.agent().job.status))throw new Error('Aguarde ou cancele o job atual.');
-      const scope=type==='sn'?null:collectionScope(value);let path,body;
+      const scope=['sn','component','retry_pending'].includes(type)?null:collectionScope(value);let path,body;
       if(type==='deep'){
         path='/deep-trace';body={...scope};
         if(store.agent().capabilities?.exact_trace_targets!==true)throw Error('Atualize o agente para rastrear o snapshot exato do período selecionado.');
@@ -428,10 +471,23 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
         }
         if(value.repair_partials===true)body.repair_partials=true;
         if(value.force_new_run===true)body.force_new_run=true;
+        if(typeof value.continuation_job_id==='string'&&value.continuation_job_id)body.continuation_job_id=value.continuation_job_id;
+      }
+      else if(type==='retry_pending'){
+        const job=store.agent().job;
+        if(job?.kind!=='analysis'||job.stage!=='partial'||!job.collection_summary?.pending_lines.length)
+          throw Error('Nenhuma linha pendente neste job.');
+        path='/runs';body={preset:'retry_pending',job_id:job.id};
       }
       else if(type==='today'||type==='previous_day'){path='/runs';body={preset:type,lines:scope.lines,performance:scope.performance};}
       else if(type==='custom'){path='/runs';body={preset:'custom',mode:'custom',lines:scope.lines,performance:scope.performance,start_at:value.start_at,end_at:value.end_at,shift:value.shift||null};if(!body.start_at||!body.end_at||body.start_at>=body.end_at)throw Error('Informe período válido.');}
       else if(type==='sn'){path='/sn-lookup';body={sn:String(value.sn||'').trim(),include_3022:true};if(!body.sn)throw Error('Informe o SN.');}
+      else if(type==='component'){
+        if(store.agent().capabilities?.component_history!==true)throw Error('O agente conectado precisa oferecer Histórico do componente.');
+        path='/sn-lookup';
+        body={sn:String(value.sn||'').trim(),lookup_mode:'component',include_3012:value.include_3012===true};
+        if(!body.sn||body.sn.length>128)throw Error('Informe um SN de componente válido.');
+      }
       else if(type==='imported'){path='/runs';body={mode:'manual',source_path:value.source_path,lines:scope.lines,shift:value.shift||null};if(!body.source_path)throw Error('Envie o arquivo antes de iniciar.');}
       else throw new Error('Coleta inválida.');
       // A response timeout may be followed by a publication refresh. Retrying the
@@ -443,7 +499,8 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       if(type==='deep')publish({submitting:true,error:''});
       let job;try{job=await request(path,body);if(!job?.id)throw Error('O agente não retornou um job.');}finally{if(type==='deep')publish({submitting:false});}
       pendingSubmission=null;publish({job:{id:job.id,kind:job.kind,status:job.status,stage:job.stage,message:job.message,
-        scope:{trace_mode:value.trace_mode,include_3012:type==='deep'?body.include_3012:undefined}},error:''});
+        scope:{trace_mode:value.trace_mode,include_3012:type==='deep'?body.include_3012:undefined,
+          ...(type==='component'?{lookup_mode:'component'}:{})}},error:''});
       lastPartial=-1;unschedule(timer);const token=generation;timer=schedule(()=>poll(job.id,token),850);
     }),
     cancel:()=>action(async()=>{check();const job=store.agent().job;if(job)await request('/jobs/'+encodeURIComponent(job.id)+'/cancel',{});}),
@@ -478,8 +535,26 @@ export function createAgentClient(store, {fetcher=fetch, changed=()=>{}, schedul
       const configPatch=name==='config'?publicConfig(result):name==='setup'?publicConfig(result?.config||result):undefined;
       publish({auxiliary:{name,result,line},resultSource:'auxiliary',...(configPatch?{config:configPatch}:{})});if(['repairs','import'].includes(name))await refresh();return result;
     }),
+    async tracePending(){
+      check();
+      const result=await request('/deep-trace/pending');
+      return Array.isArray(result?.jobs)?result.jobs:[];
+    },
     // Read-only local SQLite history: no A-MES automation, snapshot write or
     // 3012 collection is started when the operator opens a reuse detail.
+    cachedReuseTechnicianNames:async({source_id,users})=>{
+      check();
+      if(!source_id||source_id!==store.agent().capabilities?.source_id)return [];
+      const rows=[];
+      for(let offset=0;offset<users.length;offset+=64){
+        const params=new URLSearchParams({source_id});
+        for(const user of users.slice(offset,offset+64))params.append('user',user);
+        const response=await request('/3012/technician-names?'+params);
+        if(!Array.isArray(response?.rows))throw Error('Histórico de técnico inválido');
+        rows.push(...response.rows);
+      }
+      return rows;
+    },
     cachedRepairHistory:async({sn='',line='',start_at='',limit=5000}={})=>{
       check();const exact=String(sn).trim(),start=String(start_at).trim();
       if(exact.length>128||(line&&!LINE_IDS.includes(line))||

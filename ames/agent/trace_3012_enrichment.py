@@ -67,8 +67,8 @@ def collect_historical_3012(a, payload, records, *, job_id, line, progress=None,
     current = [r.get('pcba_sn') for r in records]
     targets, current_count, historical_count = trace_pcba_targets(payload, current)
     cap = max(0, int(a.CONFIG.get('3012_trace_max_pcbas') or 0))
-    selected = targets[:cap] if cap else targets
-    omitted = len(targets) - len(selected)
+    selected = targets
+    omitted = 0
     result = {'source': ames_3012_live.SOURCE_3012, 'status': 'done',
               'target_count': len(targets), 'queried_count': 0,
               'current_target_count': current_count, 'historical_target_count': historical_count,
@@ -88,6 +88,14 @@ def collect_historical_3012(a, payload, records, *, job_id, line, progress=None,
     # a 23:59:01 -> 23:59:59 cache tail on repeated captures the same day.
     end = ames_3012_strategy.mes_day_end()
     result['window_end'] = end.isoformat(timespec='seconds')
+    if cap:
+        # Cap live targets, not already verified intervals. A later run can
+        # then reach boards beyond the previous batch while retaining counts.
+        missing = {sn for sn in targets if repair_3012.missing_windows(a.STORE, sn, start, end)}
+        admitted = set([sn for sn in targets if sn in missing][:cap])
+        selected = [sn for sn in targets if sn not in missing or sn in admitted]
+        omitted = len(targets) - len(selected)
+        result['omitted'] = omitted
     consecutive_failures = 0
     for index, sn in enumerate(selected, 1):
         result['queried_count'] += 1

@@ -14,11 +14,44 @@ from material_trace_provenance import exact_observation, trace_material_links, i
 from datetime import datetime, timezone
 
 SCHEMA = 'central-ames-v2'
-PROJECTION_VERSION = 14  # retain raw 2114 facts and reject AT passage labels; old revisions remain immutable
+PROJECTION_VERSION = 15  # preserve explicit repair fields in new revisions
 LINES = ('TAN10101', 'TAN10102', 'TAN10103')
 DATASETS = ('defects','pcba_history','material_reuse','history_contexts','process_timeline')
 TABLES = ('defect_observations','line_metrics','pcba_history','material_reuse','history_contexts','snapshot_payloads','mes_process_timeline')
 FIELDS = ('line','pcba_sn','current_pcba_sn','historical_pcba','current_pcba','product_model','defect_key','hist_seq','defect_code','defect_desc','defect_time','defect_user','defect_user_name','defect_oper','defect_location','defect_material_id','repair_status','repair_status_current','repair_state_current','defect_type','defect_type_current','defect_type_class','manual_or_auto','item_sn','item_type','material_sn','material_type','usage_status','previous_pcba_count','total_pcba_count_known_now','previous_pcbas_json','active_now_pcbas_json','inactive_now_pcbas_json','bind_time_utc','unbind_time_utc','context_kind','context_key','current_defect_key')
+REPAIR_FIELDS = {
+    'repair_user': ('repair_user', 'Repair User', 'repairUser', 'repair_technician_id'),
+    'repair_user_name': ('repair_user_name', 'Repair User Name', 'RepairUserName', 'repairUserName',
+                         'Repair User Desc', 'repair_user_desc', 'repairUserDesc', 'repair_technician_name'),
+    'repair_time': ('repair_time', 'Repair Time', 'repairTime'),
+    'repair_comment': ('repair_comment', 'Repair Comment', 'repairComment'),
+}
+
+
+def stored_raw(row):
+    try:
+        payload=json.loads(row.get('raw_json') or '{}')
+    except (ValueError,TypeError):
+        return {}
+    return payload if isinstance(payload,dict) else {}
+
+
+def direct_repair_fields(row, payload):
+    """Allow only explicitly named repair fields from this stored source row."""
+    owners=(row,payload,payload.get('raw'))
+    fields={}
+    for key,aliases in REPAIR_FIELDS.items():
+        for owner in owners:
+            if not isinstance(owner,dict):
+                continue
+            value=next((owner[a] for a in aliases
+                        if isinstance(owner.get(a),str) and owner[a].strip()),None)
+            if value is not None:
+                fields[key]=value
+                break
+    return fields
+
+
 def encoded(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),default=str)
 def digest(value):return hashlib.sha256(encoded(value).encode()).hexdigest()
@@ -230,6 +263,14 @@ def export_revision(store,sid,line,insight_builder=None):
         context_by_key={rec['defect_key']:production_shift.proven_context([
             ctx for ctx in contexts_by_key.get(rec['defect_key'],()) if production_shift.same_occurrence(ctx,rec)]) or {} for rec in observations}
         repair_rows=[dict(r) for r in con.execute('SELECT * FROM repair_history_3012')] if 'repair_history_3012' in tables else []
+        repairs_by_pcba={}
+        repair_keys=('row_key','pcba_sn','defect_code','defect_desc','defect_time','defect_user',
+                     'repair_user','repair_time','repair_code','repair_desc','repair_comment','repaired_location',
+                     'reason_desc','defect_reason_type','defect_reason_desc','product_id','product_model','line','sample_batch_id','defect_oper')
+        for repair in repair_rows:
+            evidence={key:repair.get(key) for key in repair_keys}
+            evidence.update(direct_repair_fields(repair,stored_raw(repair)))
+            repairs_by_pcba.setdefault(repair.get('pcba_sn'),[]).append(evidence)
         sets={};coverage={}
         for dataset in DATASETS:
             rows=[];ambiguous=0;unassigned=0
@@ -241,17 +282,15 @@ def export_revision(store,sid,line,insight_builder=None):
                 if dataset=='pcba_history':
                     # These source facts are stored only in raw_json by the
                     # legacy 2114 schema. Missing clocks/authors stay missing.
-                    try:
-                        history_raw=json.loads(raw.get('raw_json') or '{}')
-                    except (ValueError,TypeError):
-                        history_raw={}
-                    if isinstance(history_raw,dict):
-                        for field,aliases in {'defect_time':('Defect Time','defect_time'),
-                                'defect_user':('Defect User','defect_user'),
-                                'defect_user_name':('Defect User Name','defect_user_name')}.items():
-                            if raw.get(field) in (None,''):
-                                raw[field]=next((history_raw[k] for k in aliases if history_raw.get(k) not in (None,'')),None)
+                    history_raw=stored_raw(raw)
+                    for field,aliases in {'defect_time':('Defect Time','defect_time'),
+                            'defect_user':('Defect User','defect_user'),
+                            'defect_user_name':('Defect User Name','defect_user_name')}.items():
+                        if raw.get(field) in (None,''):
+                            raw[field]=next((history_raw[k] for k in aliases if history_raw.get(k) not in (None,'')),None)
                 row={k:raw[k] for k in FIELDS if k in raw and raw[k] is not None}
+                if dataset in ('defects','pcba_history'):
+                    row.update(direct_repair_fields(raw,history_raw if dataset=='pcba_history' else stored_raw(raw)))
                 key=raw.get('defect_key') if dataset=='defects' else raw.get('context_key') if dataset=='history_contexts' else raw.get('id') or raw.get('event_id')
                 if dataset=='pcba_history' and all(raw.get(k) is not None for k in ('pcba_sn','hist_seq','defect_code','defect_desc')):key=[raw[k] for k in ('pcba_sn','hist_seq','defect_code','defect_desc')]
                 if dataset=='material_reuse' and raw.get('current_defect_key') is not None:key=[raw.get(k) for k in ('current_pcba_sn','current_defect_key','item_sn')]
@@ -266,7 +305,7 @@ def export_revision(store,sid,line,insight_builder=None):
                     row.update({k:context.get(k) for k in production_shift.FIELDS})
                 if dataset in ('defects','pcba_history','material_reuse'):
                     sn=raw.get('pcba_sn') or raw.get('current_pcba_sn')
-                    row['repair_evidence_3012']=[{k:r.get(k) for k in ('row_key','pcba_sn','defect_code','defect_desc','defect_time','defect_user','repair_user','repair_time','repair_code','repair_desc','repair_comment','repaired_location','reason_desc','defect_reason_type','defect_reason_desc','product_id','product_model','line','sample_batch_id','defect_oper')} for r in repair_rows if r.get('pcba_sn')==sn]
+                    row['repair_evidence_3012']=[dict(e) for e in repairs_by_pcba.get(sn,())]
                     # Separate candidates, never overwrite a 3028/2114 fact with 3012.
                     for repair in row['repair_evidence_3012']:
                         repair.update(repair_association.classify_3012_for_occurrence(raw,repair))

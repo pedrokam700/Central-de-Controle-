@@ -540,7 +540,12 @@ def historico_completo_pcbas_do_item(rows, grid_naive_offset_hours=0):
     }
 
 
-def ciclos_fisicos_do_material(rows):
+def _material_clock(value, parser):
+    text = str(value or "").strip()
+    return parser(value) if ":" in text or (len(text) == 14 and text.isdecimal()) else None
+
+
+def ciclos_fisicos_do_material(rows, *, require_clock=False):
     """Unique 3074 binding intervals for a scanned material, not station rows.
 
     The same PCBA can be mounted twice in separate intervals. A missing bind
@@ -552,8 +557,9 @@ def ciclos_fisicos_do_material(rows):
         pcba = normalizar_sn(row.get("Barcode"))
         if not pcba or ("pcba" not in tipo and str(row.get("Aut Cmf1") or "").strip().upper() != "PCBA"):
             continue
-        bind = grid_time_to_utc(row.get("Bind Time"))
-        unbind = grid_time_to_utc(row.get("Unbind Time"))
+        bind_raw, unbind_raw = row.get("Bind Time"), row.get("Unbind Time")
+        bind = _material_clock(bind_raw, grid_time_to_utc) if require_clock else grid_time_to_utc(bind_raw)
+        unbind = _material_clock(unbind_raw, grid_time_to_utc) if require_clock else grid_time_to_utc(unbind_raw)
         status = str(row.get("Iss Status") or "").strip().upper()
         key = (pcba, _iso(bind), _iso(unbind))
         if key not in unique:
@@ -566,11 +572,22 @@ def ciclos_fisicos_do_material(rows):
                 unique[key]["status_conflict"] = True
             if status == "Y":
                 unique[key]["iss_status_now"] = "Y"
+        if require_clock and ((unbind_raw and not unbind) or (unbind and bind and unbind <= bind)):
+            unique[key]["interval_unverified"] = True
+        if require_clock:
+            for field, aliases in (("line", ("Line Id", "Line Code")),
+                                   ("model", ("Product Model", "Prod Model"))):
+                value = next((str(row[a]).strip() for a in aliases if row.get(a)), "")
+                if value and not unique[key].get(field + "_conflict"):
+                    old = unique[key].get(field)
+                    unique[key][field] = value if old in (None, value) else None
+                    if old not in (None, value):
+                        unique[key][field + "_conflict"] = True
     return sorted(unique.values(), key=lambda x: (x["bind_time_utc"] is None,
                       x["bind_time_utc"] or "", x["pcba_sn"]))
 
 
-def falhas_durante_vinculos_do_material(cycles, pcba_histories):
+def falhas_durante_vinculos_do_material(cycles, pcba_histories, *, detailed=False):
     """Temporal proof for 2114 failures while a physical item was mounted.
 
     Y/N refers to current linkage, not whether a past failure occurred. N with
@@ -583,21 +600,26 @@ def falhas_durante_vinculos_do_material(cycles, pcba_histories):
         bind = grid_time_to_utc(cycle.get("bind_time_utc"))
         unbind = grid_time_to_utc(cycle.get("unbind_time_utc"))
         status = str(cycle.get("iss_status_now") or "").upper()
-        for hist in pcba_histories.get(pcba) or []:
-            defect = defect_time_to_utc(hist.get("Defect Time"))
+        for index, hist in enumerate(pcba_histories.get(pcba) or []):
+            value = hist.get("Defect Time")
+            defect = _material_clock(value, defect_time_to_utc) if detailed else defect_time_to_utc(value)
             key = (pcba, cycle.get("bind_time_utc"), cycle.get("unbind_time_utc"),
                    str(hist.get("Defect Hist Seq") or ""), str(hist.get("Defect Code") or ""),
                    str(hist.get("Defect Time") or ""))
-            if key in seen:
+            if not detailed and key in seen:
                 continue
             seen.add(key)
             event = {"pcba_sn": pcba, "cycle": cycle, "history": hist,
                      "defect_time_utc": _iso(defect), "source_views": ["3074", "2114"]}
-            if defect is None or bind is None or unbind is not None and unbind < bind:
+            if detailed:
+                event["occurrence_index"] = index
+            if defect is None or bind is None or unbind is not None and unbind < bind or cycle.get("interval_unverified"):
                 event["reason"] = "unknown_or_invalid_interval"
                 candidates.append(event)
             elif defect < bind or unbind is not None and defect > unbind:
                 event["reason"] = "outside_binding_interval"
+                if detailed:
+                    event["temporal_relation"] = "before" if defect < bind else "after"
                 excluded.append(event)
             elif unbind is not None and defect == unbind:
                 event["reason"] = "defect_at_unbind_boundary"
@@ -613,13 +635,16 @@ def falhas_durante_vinculos_do_material(cycles, pcba_histories):
         hist = event["history"]
         key = (event["pcba_sn"], str(hist.get("Defect Hist Seq") or ""),
                str(hist.get("Defect Code") or ""), str(hist.get("Defect Time") or ""))
+        if detailed:
+            key = (event["pcba_sn"], event["occurrence_index"])
         by_occurrence.setdefault(key, []).append(event)
     proven = []
     for group in by_occurrence.values():
         if len(group) == 1:
             proven.append(group[0])
         else:
-            candidates.append({**group[0], "reason": "multiple_overlapping_cycles_for_occurrence"})
+            candidates.extend({**event, "reason": "multiple_overlapping_cycles_for_occurrence"}
+                              for event in (group if detailed else group[:1]))
     ordering = lambda x: (x.get("defect_time_utc") or "", x.get("pcba_sn") or "")
     return {"proven": sorted(proven, key=ordering),
             "candidates": sorted(candidates, key=ordering),

@@ -520,9 +520,11 @@ def collect_and_persist(store, engine_dir: Path, records: List[Dict[str, Any]], 
                 if events:
                     process_timeline.ingest(store,events);event_count+=len(events)
             local_ms=round((time.perf_counter()-local_started)*1000.0,2)
-            entries.append({"local_ms":local_ms,"pcba_sn":pcba,"status":"COMPLETE","events":len(passages),"contexts":len(contexts),"query_ms":item.get("query_ms"),"response_identity":rr.get("response_identity"),"query_diagnostics":rr.get("query_diagnostics") or {}})
+            occurrence_keys=sorted({str(rec['defect_key']) for rec in by_pcba[pcba] if rec.get('defect_key')})
+            entries.append({"local_ms":local_ms,"pcba_sn":pcba,"status":"COMPLETE","events":len(passages),"contexts":len(contexts),"query_ms":item.get("query_ms"),"response_identity":rr.get("response_identity"),"occurrence_keys":occurrence_keys,"query_diagnostics":rr.get("query_diagnostics") or {}})
             if event_callback:
-                event_callback({"stage":"3022","kind":"pcba","phase":"local","current":i,"total":len(captured),"pcba":pcba,"status":"PROCESSED","local_ms":local_ms,"events":len(passages),"query_ms":item.get("query_ms")})
+                event_callback({"stage":"3022","kind":"pcba","phase":"local","current":i,"total":len(captured),"pcba":pcba,"status":"PROCESSED","local_ms":local_ms,"events":len(passages),"query_ms":item.get("query_ms"),
+                                "result":{"response_identity":rr.get("response_identity"),"occurrence_keys":occurrence_keys}})
         except Exception as exc:
             err=f"{type(exc).__name__}: {exc}"
             warnings.append(f"3022 local {pcba}: {err}")

@@ -70,8 +70,10 @@ def needs_continuation(job):
                          if 'include_3012' in src), mode in {'full', 'reuse_only', 'history_only'})
     if include_3012 or mode == 'history_only':
         required.add('3012')
-    # Missing required stages are unproven, even when the scheduler says done.
-    return any(stages.get(source) not in ('done', 'preserved') for source in required)
+    # A completed task and an individually proved MES population are distinct.
+    pending = (result.get('recovery') or {}).get('pending') or {}
+    return any(stages.get(source) not in ('done', 'preserved') or
+               source in pending and pending[source] != 0 for source in required)
 
 
 def candidate(current, jobs):

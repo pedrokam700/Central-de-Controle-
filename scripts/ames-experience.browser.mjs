@@ -12,21 +12,47 @@ const harness=`
 import {createAmesStore} from './ames/data/store.mjs';
 import {createConsoleView} from './ames/console-view.mjs';
 import {installLoginReturn} from './core/login-navigation.mjs';
-const store=createAmesStore(); let locale='pt-BR',available=false,view,requests=[];
+const store=createAmesStore(); let locale='pt-BR',available=false,view,requests=[],showExtractionFixture=false;
 const payload=${JSON.stringify(payload)};
 store.replaceSyncedSnapshots([payload]);
+const baseExtraction={...payload,source_id:'local-example',snapshot_id:'17',snapshot_revision:1,
+  collected_at:'2026-10-08T18:30:00Z',summary:{...payload.summary,snapshot_id:'17',
+    collected_at:'2026-10-08T18:30:00Z',period:{mode:'custom',start_at:'2026-10-08T07:00',end_at:'2026-10-08T17:00'}}};
+const extractionRows=[baseExtraction,{...baseExtraction,snapshot_revision:2,content_hash:'new-local'},
+  {...baseExtraction,source_id:'team-example',content_hash:'shared-older'}].map(p=>{
+   const tag=row=>({...row,source_id:p.source_id,snapshot_id:p.snapshot_id,snapshot_revision:p.snapshot_revision});
+   return {...p,datasets:Object.fromEntries(Object.entries(p.datasets).map(([key,rows])=>[key,rows.map(tag)])),
+     process_contexts:p.process_contexts?.map(tag),production_diagnostics:p.production_diagnostics?.map(tag)};
+  });
+const extractionIndex=p=>({line_id:p.line_id,source_id:p.source_id,snapshot_id:p.snapshot_id,snapshot_revision:p.snapshot_revision,
+  content_hash:p.content_hash,collected_at:p.collected_at,period_start:p.summary.period.start_at,period_end:p.summary.period.end_at,
+  history_source:p.source_id==='local-example'?'local':'shared'});
 function mount(){view?.clear();view=createConsoleView(document.querySelector('#mesConsole'),store,{locale:()=>locale,transport:{fetcher:async(url,options)=>{
   requests.push({url,method:options.method});if(!available)throw Error('Failed to fetch');
   const p=new URL(url).pathname.replace('/api/v1','');
   const routes={'/ready':{ok:true,ready:true,agent_build:'CANONICAL-R11-BATCH',agent_version:'0.5.23'},'/health':{agent_version:'0.5.23',mes_scheduler:{policy:'fifo-monitor-skip-v1'},engine_found:true,chrome_cdp_reachable:true,ames_reachable:true,auto_3022_ready:true,preflight:{python:true,dependencies:true,playwright:true,sqlite:true}},'/v2/capabilities':{schema:'central-ames-v2',native_console:true,cursor:true,revision:true,process_timeline:true},'/config':{configured_lines:['TAN10101'],performance:'balanced',production_day_start:'07:00',timezone:'America/Sao_Paulo',work_shifts:{'1':{label:'1º Turno',start:'07:30',end:'17:30'},'2':{label:'2º Turno',start:'17:30',end:'07:30'}}},'/monitor':{enabled:false},'/v2/snapshots':{snapshots:[]}};
   if(!routes[p])throw Error('Unexpected route '+p);return {ok:true,json:async()=>routes[p]};
-}},history:{list:async()=>[{...${JSON.stringify({owner_uid:'synthetic',key:'a'.repeat(64),line_id:'TAN10101',source_id:'test-source',collected_at:payload.collected_at})},period_start:'2026-10-08T07:00',period_end:'2026-10-08T17:00',products:'CPH2859V'}],open:async()=>payload}});view.render();}
+}},history:{list:async line=>showExtractionFixture?extractionRows.filter(p=>p.line_id===line).map(extractionIndex):[{...${JSON.stringify({owner_uid:'synthetic',key:'a'.repeat(64),line_id:'TAN10101',source_id:'test-source',collected_at:payload.collected_at})},period_start:'2026-10-08T07:00',period_end:'2026-10-08T17:00',products:'CPH2859V'}],open:async e=>showExtractionFixture?extractionRows.find(
+ p=>p.source_id===e.source_id&&p.snapshot_revision===e.snapshot_revision):payload}});view.render();}
 document.querySelectorAll('.page').forEach(el=>el.classList.add('hidden'));
 document.querySelector('#mesConsoleView')?.classList.remove('hidden');
 document.querySelector('#accountScreen').classList.add('hidden');
 document.querySelector('[data-page=home]')?.addEventListener('click',()=>{document.querySelector('#mesConsole').hidden=true;});
 installLoginReturn(document,location);
-window.qa={mount,store,requests,lang(value){locale=value;document.documentElement.lang=value;view.render();},agent(value){available=value;mount();},theme(dark){document.body.classList.toggle('dark',dark);document.documentElement.classList.toggle('dark',dark);}};mount();
+function simulateInterruptedTrace(){
+ const saved=extractionRows[0],period=saved.summary.period;
+ const token=store.selectReadingPeriod('custom',{start:period.start_at,end:period.end_at});
+ store.installHistoricalSnapshot(saved,{source:'local',generation:token});
+ const target={source_id:saved.source_id,snapshot_id:saved.snapshot_id,
+   snapshot_revision:saved.snapshot_revision,content_hash:saved.content_hash,period};
+ store.updateAgent({status:'connected',capabilities:{source_id:saved.source_id},
+  job:{id:'LAB-interruption',kind:'deep_trace',status:'error',stage:'error',message:'LAB 3022',
+   result:{stages:{3074:'preserved',2114:'preserved',3022:'partial'},
+    recovery:{pending:{3022:2},snapshot_targets:{TAN10101:target},
+      scope:{lines:['TAN10101'],trace_mode:'full',include_3012:false,defect_codes:[]}}}}});
+ view.render();
+}
+window.qa={mount,store,requests,simulateInterruptedTrace,extractions(value){showExtractionFixture=value;},lang(value){locale=value;document.documentElement.lang=value;view.render();},agent(value){available=value;mount();},theme(dark){document.body.classList.toggle('dark',dark);document.documentElement.classList.toggle('dark',dark);}};mount();
 `;
 const html=fs.readFileSync('index.html','utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'')+'<script type="module" src="/Central-de-Controle-/qa.mjs"></script>';
 const root=process.cwd(),server=http.createServer((req,res)=>{
@@ -94,6 +120,24 @@ try{
   const knowledge=await page.locator('[data-knowledge-result]').innerText();
   assert.match(knowledge,/Local search failed|No shared data for this line/);
   assert.doesNotMatch(knowledge,/Confirmed cause|Root cause confirmed/);
+  await page.evaluate(()=>qa.extractions(true));
+  await page.locator('[data-console-view=monitor]').click();
+  await page.locator('[data-global-reading-period] [data-read-period=previous]').click();
+  const extractions=page.locator('[data-global-reading-period] [data-history-revision-select]');
+  const localChoice=extractions.getByRole('option',{name:/This workstation.*snapshot 17 \/ r1/});
+  const sharedChoice=extractions.getByRole('option',{name:/Shared.*snapshot 17 \/ r1/});
+  await extractions.selectOption(await localChoice.getAttribute('value'));
+  await page.waitForFunction(()=>qa.store.read('TAN10101').snapshot?.canonical?.source_id==='local-example');
+  assert.equal(await page.evaluate(()=>qa.store.read('TAN10101').snapshot.canonical.snapshot_revision),1,
+    'older immutable local revision must remain selectable');
+  const range=await page.evaluate(()=>qa.store.readingPeriod());
+  await extractions.selectOption(await sharedChoice.getAttribute('value'));
+  await page.waitForFunction(()=>qa.store.read('TAN10101').snapshot?.canonical?.source_id==='team-example');
+  assert.deepEqual(await page.evaluate(()=>qa.store.readingPeriod()),range,
+    'switching the exact source keeps the selected period');
+  assert.equal(await page.evaluate(()=>qa.requests.filter(r=>r.method==='POST').length),0,'historical selection never starts MES');
+  await page.evaluate(()=>qa.extractions(false));
+  await page.locator('[data-global-reading-period] [data-read-period=today]').click();
   await page.evaluate(()=>qa.agent(true));await page.waitForFunction(()=>qa.store.agent().status==='connected');
   assert.equal(await page.evaluate(()=>qa.requests.filter(r=>r.method==='POST').length),0);
   await page.locator('[data-console-setup]').click();assert.match(await page.locator('[data-preparation]').innerText(),/Not verified|Não verificado/);
@@ -106,6 +150,15 @@ try{
   fs.writeFileSync(path.join(out,'preparation-text.txt'),preparationText);
   assert.doesNotMatch(preparationText,/[áàãâéêíóôõúç]|\b(?:dedicado|Verificando|Pendente)\b/);
   assert.equal(await page.locator('[data-preparation]').getByText('Ready for testing',{exact:true}).count(),0);
+  await page.evaluate(()=>qa.simulateInterruptedTrace());
+  await page.locator('[data-console-view=trace]').click();
+  const trace=page.locator('[data-console-pane=trace]');
+  assert.equal(await trace.locator('[name=repair_partials],[name=force_new_run]').count(),0);
+  await trace.locator('[data-trace-continue]').waitFor({timeout:8000});
+  assert.match(await trace.locator('[data-trace-status]').innerText(),/3022 · 2 pending/);
+  await trace.locator('[name=trace_mode][value=reuse_only]').check();
+  assert.equal(await trace.locator('[data-trace-continue]').count(),0,'changing scope invalidates recovery');
+  assert.equal(await page.evaluate(()=>qa.requests.filter(r=>r.method==='POST').length),0);
   await page.setViewportSize({width:390,height:844});await page.locator('[data-console-menu]').click();await page.locator('[data-console-view=top3]').click();assert.equal(await page.locator('[data-console-menu]').getAttribute('aria-expanded'),'false');
   await page.waitForFunction(()=>document.querySelector('.ames-legacy-sidebar').getBoundingClientRect().right<=0);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

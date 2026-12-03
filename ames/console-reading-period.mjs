@@ -19,28 +19,71 @@ export function paintReadingPeriod(root,store,controller,{onContinueTrace,onColl
   if(!samePeriod&&p?.mode!=='custom')root.dataset.readingEditorOpen='false';
   const editing=root.dataset.readingEditorOpen==='true'||p?.mode==='custom';
   root.dataset.readingScopeKey=JSON.stringify(p);
-  const loaded=LINE_IDS.filter(line=>!!store.read(line).snapshot);
   const line=store.context?.()?.line_id||store.preferredLine?.();
   const missing=p?.mode!=='today'&&status?.status!=='loading'&&!!line&&!store.read(line).snapshot;
   const sourceChoice=status?.source_choices?.find(choice=>choice.line_id===line&&choice.options?.length);
   const unresolved=sourceChoice&&!sourceChoice.selected_source_id;
   const recovered=(status?.recovered_lines||[]).filter(item=>LINE_IDS.includes(item.line_id));
-  // One consistent selector for the current line. It remains available AFTER opening a revision.
-  const sourcePicker=sourceChoice&&status?.status!=='loading'?'<details class="mes-context" data-history-source-advanced><summary>'+t('Opções avançadas · origem do histórico','Advanced options · history source')+'</summary><div data-history-source-picker>'+
-    '<label>'+t('Origem do histórico · Linha','Historical source · Line')+' '+esc(line)+
-    '<select data-history-source-select aria-label="'+t('Trocar origem da coleta','Switch capture source')+'">'+
-    '<option value=""'+(unresolved?' selected':' disabled')+'>'+t('Selecione a coleta comprovada','Select a verified capture')+'</option>'+
-    sourceChoice.options.map(o=>'<option value="'+esc(o.source_id)+'"'+(sourceChoice.selected_source_id===o.source_id?' selected':'')+'>'+
-      esc((o.history_source==='local'?t('Local','Local'):t('Compartilhado','Shared'))+' · '+o.source_id+
-        ' · '+formatFactoryDateTime(o.collected_at)+' · r'+(o.snapshot_revision??'—'))+'</option>').join('')+
-    '</select></label><small>'+t('Trocar a origem só muda a leitura desta linha. Nenhuma coleta MES será iniciada; revisões anteriores permanecem disponíveis.','Switching the source changes only this line\'s read. No MES collection starts; previous revisions remain available.')+'</small></div></details>':'';
+  const recoveryReasons={
+    historical_period_mismatch:t('Período divergiu do índice','Period differs from index'),
+    historical_identity_mismatch:t('Identidade divergiu do índice','Identity differs from index'),
+    revision_read_failed:t('Abertura da revisão falhou','Revision could not be opened')
+  };
+  const sourceLabel=item=>item.history_source==='local'
+    ?(item.sharing==='local_and_shared'?t('Deste posto · índice compartilhado confirmado','This workstation · verified shared index'):
+       item.sharing==='local_candidate'?t('Deste posto · índice compartilhado sem comprovação','This workstation · shared index unverified'):
+       t('Deste posto · SQLite local','This workstation · local SQLite'))
+    :t('Compartilhada · posto sem nome','Shared · workstation name unavailable')+' ('+String(item.source_id||'—').slice(0,8)+')'+
+      (item.owner_uid?' · '+t('publicador','publisher')+' '+String(item.owner_uid).slice(0,8):'');
+  const sourcePicker=sourceChoice&&status?.status!=='loading'?`<div class="mes-filters" data-history-source-picker>
+    <label>${t('Origem nesta janela','Source in this window')}
+    <select data-history-source-select aria-label="${t('Trocar origem da coleta','Switch capture source')}">
+    <option value=""${unresolved?' selected':' disabled'}>${t('Selecione a origem','Choose a source')}</option>
+    ${sourceChoice.options.map(o=>`<option value="${esc(o.source_id)}"${sourceChoice.selected_source_id===o.source_id?' selected':''}>${esc(sourceLabel(o))}</option>`).join('')}
+    </select></label></div>`:'';
+  const catalog=status?.revision_catalog?.[line]||[],opened=status?.opened_revisions?.[line];
+  const coverage=opened&&line?fiveSourceEvidence(store.read(line).snapshot?.canonical)[0]:null;
+  const coverageNote=coverage?`<p class="mes-context" data-history-3028-coverage>${coverage.sourceComplete?t('Fonte 3028 comprovada','3028 source verified'):
+    coverage.status==='observed_partial'?t('Evidência 3028 parcial','Partial 3028 evidence'):
+    t('Cobertura 3028 não comprovada','3028 coverage unverified')}${coverage.count===null?'':' · '+coverage.count+' '+t('ocorrências observadas','observed occurrences')}</p>`:'';
+  const inWindow=e=>e.period_start===p?.start&&e.period_end<=p?.end;
+  const openOption=e=>{
+    const period=formatFactoryDateTime(e.period_start)+' → '+formatFactoryDateTime(e.period_end);
+    const coverage=e.period_start===p?.start&&e.period_end===p?.end?t('janela exata','exact window'):
+      inWindow(e)?t('janela mais curta','shorter window'):t('janela original','original window');
+    const version='snapshot '+e.snapshot_id+' / '+(e.snapshot_revision==null?t('revisão pendente','pending revision'):'r'+e.snapshot_revision);
+    return `<option value="${esc(e.choice_key)}"${e.choice_key===opened?' selected':''}>${esc([sourceLabel(e),period,version,
+      t('Coleta','Captured')+' '+formatFactoryDateTime(e.collected_at),coverage].join(' · '))}</option>`;
+  };
+  const groupOptions=(label,rows)=>rows.length?`<optgroup label="${esc(label)}">${rows.map(openOption).join('')}</optgroup>`:'';
+  const revisionPicker=`<div class="mes-filters" data-history-extraction-picker><label>
+    ${t('Extrações salvas · Linha','Saved captures · Line')} ${esc(LINE_IDS.includes(line)?LINE_IDS.indexOf(line)+1:'—')}
+    <select data-history-revision-select${catalog.length?'':' disabled'}>
+    <option value=""${opened?'':' selected'} disabled>${catalog.length?t('Escolha uma revisão local ou compartilhada','Choose a local or shared revision'):
+      status?.status==='loading'?t('Consultando revisões…','Reading revisions…'):t('Sem revisão selecionável nesta linha','No selectable revision for this line')}</option>
+    ${groupOptions(t('Na janela selecionada','In the selected window'),catalog.filter(inWindow))}
+    ${groupOptions(t('Outros períodos','Other periods'),catalog.filter(e=>!inWindow(e)))}
+    </select></label></div>
+    ${catalog.length?`<small>${t('Abrir uma extração muda somente a leitura. Janela registrada não comprova cobertura integral das fontes.','Opening a saved capture changes only the read view. Its recorded window does not prove full source coverage.')}</small>`:''}`;
   const note=status?.status==='loading'?t('Consultando revisões salvas…','Reading saved revisions…'):
     unresolved?t('Existem coletas de postos diferentes. Escolha a origem para abrir; nada será descartado.','Multiple workstation captures exist. Choose one to open; nothing will be discarded.') :
     missing?t('Nenhuma revisão salva disponível nesta linha e período. Não significa zero falhas. Após a coleta, use Atualizar leitura se necessário.','No saved revision for this line and period. This is not zero failures. After collection, use Refresh reading if needed.') :
-    p?.mode!=='today'&&status?.status==='ready'?loaded.length+' '+t('linha(s) com revisão disponível','line(s) with saved revisions'):'';
-  const advancedOpen=Boolean(root.querySelector('[data-history-source-advanced]')?.open);
+    p?.mode!=='today'&&status?.exact_lines?
+      [status.exact_lines.length+' '+t('com período exato','with exact period'),
+       (status.fallback_lines?.length||0)+' '+t('com período parcial','with shorter period'),
+       recovered.length+' '+t('com revisão recuperada','with recovered revision'),
+       (LINE_IDS.length-status.loaded_lines.length)+' '+t('indisponível(is)','unavailable')].join(' · '):'' ;
   root.setAttribute('data-no-i18n','');
-  root.innerHTML=`<nav class="ames-history-tabs" aria-label="${t('Período de leitura','Reading period')}">${[['today',t('Hoje','Today')],['previous',t('Último dia produtivo','Last production day')],['custom',t('Período…','Period…')]].map(([id,label])=>`<button type="button" class="button secondary" data-read-period="${id}" aria-pressed="${editing?id==='custom':p?.mode===id}">${label}</button>`).join('')}</nav><p class="mes-context" data-reading-label>${p?esc(formatFactoryDateTime(p.start)+' → '+formatFactoryDateTime(p.end)):''} · America/Sao_Paulo · ${t('07:00 → 07:00; turnos são outra dimensão','07:00 → 07:00; shifts are a separate dimension')}${p?.mode!=='today'?' · '+t('Somente leitura do passado','Read-only history'):''}</p><form data-reading-range${editing?'':' hidden'}><p class="mes-context">${t('Escolha a janela desejada. Ver dados não inicia A-MES; coletar exige clique explícito.','Choose a time window. Viewing saved data does not start MES; collection requires an explicit click.')}</p><div class="mes-filters"><label>${t('Início','Start')}<input type="datetime-local" name="start" required value="${esc(draftStart)}"></label><label>${t('Fim','End')}<input type="datetime-local" name="end" required value="${esc(draftEnd)}"></label></div><div class="mes-pagination"><button class="button secondary" type="submit">${t('Ver dados armazenados','View stored data')}</button>${typeof onCollectCustom==='function'?`<button class="button primary" type="button" data-reading-collect${store.agent().status==='connected'?'':' disabled'}>${t('Coletar período desta linha','Collect this line period')}</button>`:''}</div>${typeof onCollectCustom==='function'?`<small>${t('Linha selecionada','Selected line')}: ${esc(line||'—')}. ${t('A coleta será salva como histórico, sem substituir Hoje.','The capture will be saved as history without replacing Today.')}</small>`:''}</form><p role="status" data-reading-status>${esc(status?.errors?.length?status.errors.map(e=>e.line_id+': '+e.error).join(' · '):note)}</p>${recovered.length?`<div class="notice warn" data-reading-recovery role="status">${recovered.map(x=>esc(t('Linha','Line')+' '+x.line_id+' · '+t('revisão anterior aberta para leitura','older revision opened read-only')+' · snapshot '+x.snapshot_id+' / r'+x.snapshot_revision+' · '+x.unreadable_revisions+' '+t('revisão(ões) recente(s) indisponível(is). Atualize a leitura; não execute coleta MES nesta versão recuperada.','newer revision(s) unavailable. Refresh reading; do not collect MES from this recovered version.'))).join('<br>')}</div>`:''}${sourcePicker}${p?.mode!=='today'?'<button type="button" class="button secondary" data-reading-reload>'+t('Atualizar leitura','Refresh reading')+'</button>':''}`;
+  root.innerHTML=`<nav class="ames-history-tabs" aria-label="${t('Período de leitura','Reading period')}">${[['today',t('Hoje','Today')],['previous',t('Último dia produtivo','Last production day')],['custom',t('Período…','Period…')]].map(([id,label])=>`<button type="button" class="button secondary" data-read-period="${id}" aria-pressed="${editing?id==='custom':p?.mode===id}">${label}</button>`).join('')}</nav><p class="mes-context" data-reading-label>${p?esc(formatFactoryDateTime(p.start)+' → '+formatFactoryDateTime(p.end)):''} · America/Sao_Paulo · ${t('07:00 → 07:00; turnos são outra dimensão','07:00 → 07:00; shifts are a separate dimension')}${p?.mode!=='today'?' · '+t('Somente leitura do passado','Read-only history'):''}</p><form data-reading-range${editing?'':' hidden'}><p class="mes-context">${t('Escolha a janela desejada. Ver dados não inicia A-MES; coletar exige clique explícito.','Choose a time window. Viewing saved data does not start MES; collection requires an explicit click.')}</p><div class="mes-filters"><label>${t('Início','Start')}<input type="datetime-local" name="start" step="any" required value="${esc(draftStart)}"></label><label>${t('Fim','End')}<input type="datetime-local" name="end" step="any" required value="${esc(draftEnd)}"></label></div><div class="mes-pagination"><button class="button secondary" type="submit">${t('Ver dados armazenados','View stored data')}</button>${typeof onCollectCustom==='function'?`<button class="button primary" type="button" data-reading-collect${store.agent().status==='connected'?'':' disabled'}>${t('Coletar período desta linha','Collect this line period')}</button>`:''}</div>${typeof onCollectCustom==='function'?`<small>${t('Linha selecionada','Selected line')}: ${esc(line||'—')}. ${t('A coleta será salva como histórico, sem substituir Hoje.','The capture will be saved as history without replacing Today.')}</small>`:''}</form><p role="status" data-reading-status>${esc(status?.errors?.length?status.errors.map(e=>e.line_id+': '+e.error).join(' · '):note)}</p>${recovered.length?`<div class="notice warn" data-reading-recovery role="status">${recovered.map(x=>esc(t('Linha','Line')+' '+x.line_id+' · '+t('revisão anterior aberta para leitura','older revision opened read-only')+' · snapshot '+x.snapshot_id+' / r'+x.snapshot_revision+' · '+x.unreadable_revisions+' '+t('revisão(ões) recente(s) indisponível(is). Atualize a leitura; não execute coleta MES nesta versão recuperada.','newer revision(s) unavailable. Refresh reading; do not collect MES from this recovered version.')+(recoveryReasons[x.reason]?' · '+recoveryReasons[x.reason]:''))).join('<br>')}</div>`:''}${sourcePicker}${revisionPicker}${coverageNote}${p?.mode!=='today'?'<button type="button" class="button secondary" data-reading-reload>'+t('Atualizar leitura','Refresh reading')+'</button>':''}`;
+  if(status?.fallback_lines?.includes(line)){
+    const loaded=store.read(line),snapshot=loaded.snapshot;
+    const bounds=snapshot?.canonical?.summary?.period;
+    const warning=root.ownerDocument.createElement('p');
+    warning.className='notice warn';
+    warning.textContent=t('Consulta parcial preservada','Saved partial capture')+' · '+t('Origem','Source')+' '+(snapshot?.source_id||'—')+
+      ' · '+formatFactoryDateTime(bounds?.start_at)+' → '+formatFactoryDateTime(bounds?.end_at);
+    root.querySelector('[data-reading-status]').after(warning);
+  }
   if(p?.mode!=='today'&&typeof onContinueTrace==='function'){
     const target=traceTargetForLine(store,line),agent=store.agent();
     const enabled=target.available&&agent.status==='connected'&&agent.capabilities?.exact_trace_targets===true;
@@ -59,7 +102,6 @@ export function paintReadingPeriod(root,store,controller,{onContinueTrace,onColl
       if(enabled)onContinueTrace(line);
     });
   }
-  if(root.querySelector('[data-history-source-advanced]'))root.querySelector('[data-history-source-advanced]').open=advancedOpen;
   for(const b of root.querySelectorAll('[data-read-period]'))b.addEventListener('click',()=>{
     if(b.dataset.readPeriod==='custom'){
       root.dataset.readingEditorOpen='true';
@@ -76,6 +118,13 @@ export function paintReadingPeriod(root,store,controller,{onContinueTrace,onColl
     const source_id=event.target.value;
     if(!source_id||!line)return;
     void controller.chooseSource(line,source_id).catch(error=>{
+      const el=root.querySelector('[data-reading-status]');if(el)el.textContent=error.message;
+    });
+  });
+  root.querySelector('[data-history-revision-select]')?.addEventListener('change',event=>{
+    const key=event.target.value;
+    if(!key||!line)return;
+    void controller.chooseRevision(line,key).catch(error=>{
       const el=root.querySelector('[data-reading-status]');if(el)el.textContent=error.message;
     });
   });

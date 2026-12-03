@@ -2,7 +2,7 @@ import {compareFailures,describeFailure} from './failure-taxonomy.mjs';
 // Read-only populations. A defect investigation is never a production denominator.
 import {factoryWallMinute} from './history.mjs';
 import {processBackedBoardReuses,contextBackedBoardReuses} from './reuse-cycle-evidence.mjs';
-import {compatibleExplicitLineage} from './production-evidence.mjs';
+import {compatibleExplicitLineage,parseFailureInstant} from './production-evidence.mjs';
 import {reuseHistoryIdentity} from './reuse-history-timeline.mjs';
 const value=(r,...keys)=>keys.map(k=>r?.[k]).find(v=>v!==undefined&&v!==null&&v!=='')??null;
 const unique=items=>[...new Set(items.filter(v=>v!==null&&v!==undefined&&v!==''))];
@@ -20,8 +20,29 @@ const knownPcbaCycles=r=>index(value(r,'Usos conhecidos da PCBA','pcba_known_use
 // the current 3028 defect clock. This is a distinct physical counter.
 const knownMaterialCycles=r=>index(value(r,'Usos conhecidos material','known_use_count','total_pcba_count_known_now'));
 
+// The identity catalog mirrors _material_name in the engine's 2114 report.
+// A parity test reads the engine catalog. Match whole labels here because
+// the report's substring matching is too broad for a physical identity.
+const materialCatalog=[
+ ['后置副摄像头','Rear secondary camera'],['后置摄像头2','Rear camera 2'],
+ ['前置摄像头','Front camera'],['显示屏','Screen'],['指纹模组','Fingerprint'],
+ ['上盖','TopCover'],['U板','UBoard'],['A板','ABoard'],['C板','CBoard'],
+ ['电池盖','BatteryCover'],['电池','Battery']
+];
+const materialTypeKey=type=>String(type??'').normalize('NFKC').toLowerCase().replace(/[\s_-]+/g,'');
+const materialTypeAliases=new Map(materialCatalog.flatMap(([mes,type])=>{
+ const labels=[type,type.replace(/\bcamera\b/g,'Cam')];
+ // Some bilingual camera labels use only the position as their Chinese
+ // prefix. The complete English model still has to match a known type.
+ const position=mes.match(/^(?:前置|后置)/)?.[0];
+ const aliases=[mes,...labels,...labels.map(label=>mes+label)];
+ if(position)aliases.push(...labels.map(label=>position+label));
+ return aliases.map(alias=>[materialTypeKey(alias),type]);
+}));
+const canonicalMaterialType=type=>materialTypeAliases.get(materialTypeKey(type))??type;
 
-const eventKey=r=>JSON.stringify([sn(r),code(r),time(r),r.occurrence_id||r.record_id||null]);
+const eventKey=r=>JSON.stringify([r.source_id,r.line_id||r.line,r.snapshot_id,r.snapshot_revision??r.revision,
+ sn(r),code(r),time(r),r.occurrence_id||r.record_id||r.defect_key||null]);
 const sequence=r=>{
  const v=value(r,'hist_seq','Defect Hist Seq');
  return v!==null&&v!==''&&Number.isInteger(Number(v))&&Number(v)>=0?Number(v):null;
@@ -58,6 +79,8 @@ function histSeqRecurrence(occurrence,history,compare,prepared){
  const state=prepared||prepareHistSeq(pcba,history),ordered=state.ordered;
  if(ordered.length<2)return [];
  const latest=ordered.at(-1)[1];
+ const selectedAt=time(occurrence),latestAt=time(latest);
+ if(!compatibleExplicitLineage(occurrence,latest)||(selectedAt&&latestAt&&latestAt>selectedAt))return [];
  if(compare(code(occurrence),occurrence.defect_desc,code(latest),latest.defect_desc).classification!=='EXACT')return [];
  // All callers within one projection observe the same immutable source rows.
  // Copies/annotations are prepared once; no cache crosses a snapshot boundary.
@@ -188,6 +211,14 @@ export function board2114Timeline(board,history=[]){
  return output;
 }
 
+export function materialBoundAtFailure(row,event){
+ const observed=parseFailureInstant(event.defect_time);
+ const from=value(row,'bind_time_utc','bind_time','Bind Time'),to=value(row,'unbind_time_utc','unbind_time','Unbind Time');
+ const start=parseFailureInstant(from),end=parseFailureInstant(to);
+ if(observed===null||(from&&start===null)||(to&&end===null)||(start!==null&&start>observed)||(end!==null&&end<=observed))return false;
+ const active=String(value(row,'linked_at_defect','binding_active_at_defect','is_current_at_failure')??'').trim().toUpperCase();
+ return start!==null||index(row['Uso material na falha'])!==null||['Y','YES','TRUE','1'].includes(active);
+}
 function exactOccurrence(row,occurrences,kind){
  const candidates=occurrences.filter(o=>sn(o)===sn(row)&&
   (!code(row)||code(row)===code(o))&&(!time(row)||time(row)===time(o))&&
@@ -196,7 +227,10 @@ function exactOccurrence(row,occurrences,kind){
  const explicit=code(row)&&time(row)||row.current_defect_key;
  if(!explicit||candidates.length!==1)return null;
  const event=candidates[0],bound=factoryWallMinute(row.bind_time_utc);
- if(kind==='component'&&bound&&time(event)&&bound>time(event))return null;
+ if(!compatibleExplicitLineage(row,event))return null;
+ const unbound=factoryWallMinute(value(row,'unbind_time_utc','unbind_time','Unbind Time'));
+ if(kind==='component'&&((bound&&time(event)&&bound>time(event))||
+    (unbound&&time(event)&&unbound<=time(event))))return null;
  return event;
 }
 function reference(snapshot,row,source){
@@ -216,7 +250,30 @@ function comparisonRows(rows){
  }
  return out;
 }
-function finish(map,history=[],compare=compareFailures){
+function materialHistoryRelations(event, previous, historyByPcba, compare){
+ const currentBoard=sn(event),at=time(event),onBoard=historyByPcba.get(currentBoard)||[];
+ const currentRows=onBoard.filter(old=>compatibleExplicitLineage(event,old)&&
+   ((event.defect_key&&old.defect_key===event.defect_key)||(at&&time(old)===at&&
+    compare(code(event),event.defect_desc,code(old),old.defect_desc).classification==='EXACT')));
+ const anchor=sequence(event)??(currentRows.length===1?sequence(currentRows[0]):null);
+ return unique([...previous,currentBoard]).flatMap(pcba=>(historyByPcba.get(pcba)||[]).flatMap(old=>{
+  if(!code(old)||!compatibleExplicitLineage(event,old))return [];
+  const oldAt=time(old),seq=sequence(old),sameBoard=pcba===currentBoard;
+  const sameEvent=sameBoard&&((event.occurrence_id&&old.occurrence_id===event.occurrence_id)||
+   (event.defect_key&&old.defect_key===event.defect_key)||(anchor!==null&&seq===anchor)||
+   (at&&oldAt===at&&code(old)===code(event)));
+  const earlierSeq=sameBoard&&anchor!==null&&seq!==null&&seq<anchor;
+  const chronology=sameEvent?'possible_mirror':at&&oldAt&&oldAt<at?'prior_clock':
+   at&&oldAt&&oldAt>at?'later':earlierSeq?'prior_sequence':
+   sameBoard?'possible_mirror':'undetermined';
+  const classification=compare(code(event),event.defect_desc,code(old),old.defect_desc,
+   {currentFamily:family(event)??undefined,oldFamily:family(old)??undefined}).classification;
+  return [{current:event,pcba_sn:pcba,record_id:old.record_id||null,hist_seq:seq,
+   defect_code:code(old),defect_time:value(old,'defect_time','Defect Time'),classification,chronology,
+   previous_binding:!sameBoard&&previous.includes(pcba),past:old}];
+ }));
+}
+function finish(map,history=[],compare=compareFailures,relations){
  const historyByPcba=new Map();
  for(const row of history){
   const id=sn(row);if(!id||!code(row))continue;
@@ -237,10 +294,30 @@ function finish(map,history=[],compare=compareFailures){
   row.outcome=row.kind==='pcba'&&row.events.length?'failed':'unknown';
   // Component association alone is never a diagnosed component failure.
   row.associated_current_failure=row.kind==='component'&&row.events.length>0;
-  const priorComparisons=comparisonRows(row.prior_events),eventComparisons=comparisonRows(row.events);
-  row.same_failure=priorComparisons.some(p=>eventComparisons.some(e=>compare(code(e),e.defect_desc,code(p),p.defect_desc).classification==='EXACT'));
-  row.same_family=priorComparisons.some(p=>eventComparisons.some(e=>compare(code(e),e.defect_desc,code(p),p.defect_desc,{currentFamily:family(e)??undefined,oldFamily:family(p)??undefined}).classification==='SIMILAR'));
+  row.current_failure_relations=row.events.map(event=>{
+   const observed=relations.get(row)?.get(eventKey(event))||new Set();
+   const classification=['EXACT','SIMILAR','OTHER'].find(kind=>observed.has(kind))||'UNKNOWN';
+   return {event,classification,same_family:observed.has('SIMILAR')};
+  });
+  row.same_failure=row.current_failure_relations.some(r=>r.classification==='EXACT');
+  row.same_family=row.current_failure_relations.some(r=>r.same_family);
   row.reused=row.use_index>=2;
+  if(row.kind==='component'){
+   row.historical_failure_relations=[...row.historical_failure_relations.values()].map(({past,...relation})=>({
+    ...relation,mounted_at_historical_failure:row.evidence.some(ref=>sn(ref.raw)===relation.pcba_sn&&
+      compatibleExplicitLineage(ref.raw,past)&&
+      parseFailureInstant(value(ref.raw,'bind_time_utc','bind_time','Bind Time'))!==null&&
+      (parseFailureInstant(value(ref.raw,'unbind_time_utc','unbind_time','Unbind Time'))!==null||
+       String(value(ref.raw,'iss_status_now','linked_at_defect','binding_active_at_defect')||'').toUpperCase()==='Y')&&
+      materialBoundAtFailure(ref.raw,past))
+   }));
+   const eligible=row.historical_failure_relations.filter(r=>r.chronology.startsWith('prior_')||
+    r.previous_binding&&r.chronology==='undetermined');
+   row.same_failure_temporal=eligible.some(r=>r.classification==='EXACT'&&r.chronology.startsWith('prior_'));
+   row.same_failure=eligible.some(r=>r.classification==='EXACT');
+   row.same_failure_unproven=row.same_failure&&!row.same_failure_temporal;
+   row.same_family=eligible.some(r=>r.classification==='SIMILAR');
+  }
   // A material's 3074 physical mounting history and each board's 2114
   // failures are separate evidence. Never hide three known mountings merely
   // because only one previous failure passed the temporal KPI gate.
@@ -287,7 +364,6 @@ function finish(map,history=[],compare=compareFailures){
      compare(g.defect_code,g.defect_desc,failure.defect_code,failure.defect_desc).classification==='EXACT')?.pcba_count||0;
    }
    row.cross_board_same_failure=row.cross_board_recurrences.length>0;
-   row.same_failure=row.same_failure||row.cross_board_same_failure;
   }
   return row;
  }).sort((a,b)=>a.id.localeCompare(b.id));
@@ -316,13 +392,15 @@ export function summarizeReusePopulation(rows,proof=null){
   prior_failure:select(r=>(r.prior_events.length>0||r.kind==='component'&&r.binding_history?.some(b=>b.role==='previous'&&b.failures.some(f=>f.source_view==='2114')))&&(r.kind==='pcba'||r.reused)),
   same_failure:select(r=>r.same_failure&&(r.kind==='pcba'||r.reused)),
   same_family:select(r=>r.same_family&&(r.kind==='pcba'||r.reused)),
+  same_failure_temporal:select(r=>r.reused&&r.same_failure_temporal),
+  same_failure_unproven:select(r=>r.reused&&r.same_failure_unproven),
   verified_no_failure:proven?reused.filter(r=>r.outcome==='verified_no_failure'):[],
   unknown_outcome:reused.filter(r=>r.outcome!=='failed'&&!(proven&&r.outcome==='verified_no_failure'))};
  return {metrics,counts:Object.fromEntries(Object.entries(metrics).map(([k,v])=>[k,k==='verified_no_failure'&&!proven?null:v.length])),
   cohort_size_proven:proven?ids.length:null,population_coverage:proven?'proven':'unproven',
   failure_rate:proven?metrics.failed.length/ids.length:null};
 }
-export function buildReuseCohorts(snapshot={},filters={}){
+export function buildReuseCohorts(snapshot={},filters={},{normalizeMaterialTypes=false}={}){
  const occurrences=(snapshot.occurrences||[]).filter(r=>!r.line_id||r.line_id===snapshot.line_id);
  const history=snapshot.pcba_history?.records||[],pcbas=new Map(),components=new Map();
  // Per-projection indexes/caches cannot leak results across snapshots, scopes
@@ -342,6 +420,7 @@ export function buildReuseCohorts(snapshot={},filters={}){
    .sort((a,b)=>a.position-b.position).map(e=>({row:e.row,at:time(e.row)})).filter(e=>e.at&&code(e.row)));
   return clockCandidates.get(key);
  };
+ const relations=new WeakMap(), historicalScope=new WeakMap();
  const preparedSequences=new Map(),priorMaps=new WeakMap(),eventKeys=new WeakMap(),lastPriors=new WeakMap();
  const keyOf=row=>{if(!eventKeys.has(row))eventKeys.set(row,eventKey(row));return eventKeys.get(row);};
  const addPriors=(item,rows)=>{
@@ -363,11 +442,12 @@ export function buildReuseCohorts(snapshot={},filters={}){
   if(!comparisons.has(key)){if(comparisons.size>=4096)comparisons.clear();comparisons.set(key,compareFailures(...args));}
   return comparisons.get(key);
  };
- function add(map,id,kind,row,event,source){
+ function add(map,id,kind,row,event,source,original=row){
   if(!id||!compatibleExplicitLineage(snapshot,row)||((row.line_id||row.line||row.Linha)&&String(row.line_id||row.line||row.Linha)!==snapshot.line_id))return;
   if(!map.has(id))map.set(id,{id,kind,sn:kind==='pcba'?sn(row):String(value(row,'item_sn','material_sn','Material SN')),
    item_type:kind==='component'?String(value(row,'item_type','material_type','Tipo material')||''):null,
-   uses:[],known_cycle_candidates:[],events:[],prior_events:[],previous_pcbas:[],current_pcbas:[],products:[],part_numbers:[],evidence:[]});
+   uses:[],known_cycle_candidates:[],events:[],prior_events:[],previous_pcbas:[],current_pcbas:[],products:[],part_numbers:[],evidence:[],
+   ...(kind==='component'?{historical_failure_relations:new Map()}: {})});
   const item=map.get(id),use=useIndex(row,kind);
   // Known mounting counts belong to the physical 3074 report only, not 2114 or 3022.
   if((kind==='pcba'&&source==='2114/3074')||(kind==='component'&&source==='3074')){
@@ -389,7 +469,7 @@ export function buildReuseCohorts(snapshot={},filters={}){
   const materialInScope=kind==='component'&&source==='3074'&&componentBoard.length>0&&
    (!materialBound||componentBoard.some(o=>time(o)&&time(o)>=materialBound));
   if(use&&(event||boardInScope||materialInScope))item.uses.push(use);
-  item.evidence.push(reference(snapshot,row,source));
+  item.evidence.push(reference(snapshot,original,source));
   item.products.push(value(row,'product_model','product_key','Modelo')||event?.product_key);
   item.part_numbers.push(value(row,'part_number','Part Number','material_id'));
   const previous=kind==='pcba'?[sn(row)]:list(value(row,'previous_pcbas_json','previous_pcbas','PCBAs desvinculadas'));
@@ -398,16 +478,39 @@ export function buildReuseCohorts(snapshot={},filters={}){
    if(sn(row))item.current_pcbas.push(sn(row));
   }
   if(event){item.events.push(event);const cutoff=time(event);
-   const priorByClock=priorRows(previous).filter(h=>cutoff&&h.at<cutoff).map(h=>h.row);
+   if(kind==='component'){
+    if(!historicalScope.has(item))historicalScope.set(item,new Set());
+    const scope=historicalScope.get(item), marker=JSON.stringify([keyOf(event),[...new Set(previous)].sort()]);
+    if(!scope.has(marker)){
+     scope.add(marker);
+     for(const relation of materialHistoryRelations(event,previous,historyByPcba,compare)){
+      const key=JSON.stringify([keyOf(event),keyOf(relation.past),relation.hist_seq]);
+      const saved=item.historical_failure_relations.get(key);
+      item.historical_failure_relations.set(key,{...relation,previous_binding:relation.previous_binding||saved?.previous_binding===true});
+     }
+    }
+   }
+   const bindingProven=kind==='pcba'||materialBoundAtFailure(row,event);
+   const priorByClock=bindingProven?priorRows(previous).filter(h=>cutoff&&h.at<cutoff&&
+     compatibleExplicitLineage(event,h.row)).map(h=>h.row):[];
    // Hist Seq is a valid order within one 2114 PCBA, including MES variants
    // that never return Defect Time. Never use this rule across materials/PCBAs.
    let priorBySeq=[];
    if(kind==='pcba'){
     const id=sn(event);
     if(!preparedSequences.has(id))preparedSequences.set(id,prepareHistSeq(id,historyByPcba.get(id)||[]));
-    priorBySeq=histSeqRecurrence(event,[],compare,preparedSequences.get(id));
+    priorBySeq=histSeqRecurrence(event,[],compare,preparedSequences.get(id)).filter(h=>
+      compatibleExplicitLineage(event,h)&&(!cutoff||!time(h)||time(h)<cutoff));
    }
    addPriors(item,priorByClock);addPriors(item,priorBySeq);
+   if(!relations.has(item))relations.set(item,new Map());
+   const byEvent=relations.get(item),key=keyOf(event);
+   if(!byEvent.has(key))byEvent.set(key,new Set());
+   const eligible=byEvent.get(key);
+   for(const old of comparisonRows([...priorByClock,...priorBySeq])){
+    eligible.add(compare(code(event),event.defect_desc,code(old),old.defect_desc,
+      {currentFamily:family(event)??undefined,oldFamily:family(old)??undefined}).classification);
+   }
   }
  }
  for(const o of occurrences)add(pcbas,sn(o),'pcba',o,o,'3028');
@@ -415,24 +518,29 @@ export function buildReuseCohorts(snapshot={},filters={}){
   add(pcbas,sn(row),'pcba',row,exactOccurrence(row,occurrenceByPcba.get(sn(row))||[],'pcba'),'2114/3074');
  }
  // Both sources contribute evidence; a physical SN/type is counted only once.
- const materialRows=[...(snapshot.material_trace?.records||[]),...(snapshot.insights?.drilldowns?.material_analysis||[])],byMaterial=new Map();
- for(const row of materialRows){const id=String(value(row,'item_sn','material_sn','Material SN')||'');if(!byMaterial.has(id))byMaterial.set(id,[]);byMaterial.get(id).push(row);}
+ const materialRows=[...(snapshot.material_trace?.records||[]),...(snapshot.insights?.drilldowns?.material_analysis||[])];
+ const byMaterial=group(materialRows,row=>String(value(row,'item_sn','material_sn','Material SN')||''));
+ const typeOf=row=>{
+  const type=value(row,'item_type','material_type','Tipo material');
+  return normalizeMaterialTypes?canonicalMaterialType(type):type;
+ };
  for(const row of materialRows){
   const item=value(row,'item_sn','material_sn','Material SN');if(!item)continue;
-  let type=String(value(row,'item_type','material_type','Tipo material')||'');
+  let type=String(typeOf(row)||'');
   const candidates=byMaterial.get(String(item))||[];
-  const types=unique(candidates.map(r=>value(r,'item_type','material_type','Tipo material')));
+  const types=unique(candidates.map(typeOf));
   if(!type&&types.length===1)type=String(types[0]);
   const normalized={...row,item_type:type};
   let event=exactOccurrence(normalized,occurrenceByPcba.get(sn(normalized))||[],'component');
   // A summary cannot override a contradictory dated binding in canonical evidence.
-  if(event&&candidates.some(r=>sn(r)===sn(row)&&String(value(r,'item_type','material_type','Tipo material')||type)===type&&
+  if(event&&candidates.some(r=>sn(r)===sn(row)&&String(typeOf(r)||type)===type&&
     factoryWallMinute(r.bind_time_utc)&&time(event)&&factoryWallMinute(r.bind_time_utc)>time(event)))event=null;
-  add(components,JSON.stringify([String(item),type]),'component',normalized,event,'3074');
+  add(components,JSON.stringify([String(item),type]),'component',normalized,event,'3074',normalizeMaterialTypes?row:normalized);
  }
  for(const item of [...pcbas.values(),...components.values()])item.prior_events=[...(priorMaps.get(item)?.values()||[])];
- const filter=rows=>selectCohortRows(rows,filters);
- const pcbaRows=filter(finish(pcbas,history,compare)),componentRows=filter(finish(components,history,compare));
+ const selected=normalizeMaterialTypes?{...filters,item_type:canonicalMaterialType(filters.item_type)}:filters;
+ const filter=rows=>selectCohortRows(rows,selected);
+ const pcbaRows=filter(finish(pcbas,history,compare,relations)),componentRows=filter(finish(components,history,compare,relations));
  // A PCBA's full 2114 sequence is always inspectable even when 3074 has
  // insufficient self-mounting evidence to determine a physical use count.
  // Keep it separate from the current 3028-vs-2114 recurrence KPI.

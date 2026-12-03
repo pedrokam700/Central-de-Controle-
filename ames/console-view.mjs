@@ -3,6 +3,7 @@ import {createStoredPeriodRecords,paintReadingPeriod} from './console-reading-pe
 import {withFailureOccurrenceEvidence} from './console-failure-evidence.mjs';
 import {withSnLiveContext} from './console-sn-live-context.mjs';
 import {createSavedSnHistoryView} from './console-saved-sn-history.mjs';
+import {createComponentHistoryView} from './console-sn-material-investigation.mjs';
 import {formatFactoryDateTime as displayPeriodTime} from './data/time-display.mjs';
 import {createReadingPeriodController} from './reading-period-controller.mjs';
 import {readingPeriod as computeReadingPeriod} from './data/reading-period.mjs';
@@ -116,7 +117,7 @@ export function createConsoleView(root, store, { locale, onChange = () => {}, tr
   // must not alter today's head or launch another MES collection.
   function refreshHistoricalOnCompletedJob(){
     const job=store.agent()?.job,period=store.readingPeriod?.();
-    if(!job?.id||job.status!=='done'||!period||period.mode==='today')return;
+    if(!job?.id||(job.status!=='done' && job.stage!=='partial')||!period||period.mode==='today')return;
     // Polling publishes job completion before its final canonical refresh.
     // Re-read the local index once more if that refresh installs a newer
     // immutable revision; otherwise the first read can race the transport.
@@ -161,7 +162,26 @@ export function createConsoleView(root, store, { locale, onChange = () => {}, tr
     }}),lineBoard=createLineOverview(pane.querySelector('[data-monitor-lines]'),store,client,periodController,history),health=createDataHealthView(pane.querySelector('[data-monitor-health]'),store,{onEvidence:value=>evidenceDrawer?.open(value)}),runtime=createMonitorRuntimeView(pane.querySelector('[data-monitor-runtime]'),store),network=createNetworkHealthView(pane.querySelector('[data-monitor-network]'),store),tools=createAdvancedView(pane.querySelector('[data-monitor-tools]'),store,client);view={render(){const output=pane.querySelector('[data-history-publication-state]'),agent=store.agent(),sync=agent.sync||{};const localHelp=pane.querySelector('[data-local-console-access]');if(localHelp)localHelp.hidden=agent.status==='connected';if(output)output.textContent=agent.status==='connected'&&sync.status!=='synchronized'&&sync.status!=='shared_history_legacy_conflict'?'Coleta local disponível; envio para a equipe ainda não confirmado. Confira a sincronização abaixo.':sync.status==='shared_history_legacy_conflict'?'Há revisão imutável, mas o cabeçalho legado continua em conflito; confira a leitura no outro posto.':'O histórico pode estar somente no SQLite deste computador ou na base compartilhada.';primary.render();applyMonitorProcessCapability(monitorRoot,store);lineBoard.render();health.render();runtime.render();network.render();tools.render();},clear(){primary.clear?.();lineBoard.clear?.();health.clear?.();runtime.clear?.();network.clear?.();tools.clear?.();pane.replaceChildren();}};}
     else if(id==='top3'){pane.innerHTML='<section data-top3-main></section><section data-top3-shift></section><section data-top3-analytics data-no-i18n></section><section data-top3-trend></section>';const primary=createDailyFailureSummary(pane.querySelector('[data-top3-main]'),store),shiftSummary=createShiftSummaryView(pane.querySelector('[data-top3-shift]'),store,{onEvidence:value=>evidenceDrawer?.open(value)}),analytics=createDailyFailureAnalytics(pane.querySelector('[data-top3-analytics]'),store),trend=createTrendAddon(pane.querySelector('[data-top3-trend]'),store,client),base={render(){primary.render();shiftSummary.render();analytics.render();trend.render();},clear(){primary.clear?.();shiftSummary.clear?.();analytics.clear?.();trend.clear?.();pane.replaceChildren();}};view=withAgentRefresh(withHistoricalTrends(base,pane,store,history),pane,store,client,{label:'Atualizar'});}
     else if(id==='failures'){pane.innerHTML='<section data-failures-main></section><section data-failures-process></section>';const failureRoot=pane.querySelector('[data-failures-main]'),primary=withFailureOccurrenceEvidence(createFailuresParityView(failureRoot,store,client),failureRoot,store),process=createFailureProcessAddon(pane.querySelector('[data-failures-process]'),store,failureRoot);view={render(){primary.render();process.render();},clear(){primary.clear?.();process.clear?.();pane.replaceChildren();}};}
-    else if(id==='sn'){pane.innerHTML='<section data-sn-live></section><section data-sn-saved></section>';const snRoot=pane.querySelector('[data-sn-live]');const current=withOfflineSnNavigation(withOfflineSnLookup(withProcessCapability(withSnLiveContext(withFastlaneSnEnhancements(createSnConsoleView(snRoot,store,client),snRoot,store),snRoot,store),snRoot,store,'sn'),snRoot,store),snRoot);const saved=createSavedSnHistoryView(pane.querySelector('[data-sn-saved]'),client,store);view={render(){current.render();saved.render();},clear(){current.clear?.();saved.clear();pane.replaceChildren();}};}
+    else if(id==='sn'){
+      pane.innerHTML='<div class="mes-pagination" role="group" aria-label="Modalidade de consulta por SN">'+
+        '<button type="button" class="button secondary" aria-pressed="true" data-sn-mode="pcba">'+
+        'Consulta de PCBA</button>'+
+        '<button type="button" class="button secondary" aria-pressed="false" data-sn-mode="component">'+
+        'Histórico do componente</button></div>'+
+        '<section data-sn-live></section><section data-sn-component hidden></section><section data-sn-saved></section>';
+      const snRoot=pane.querySelector('[data-sn-live]'),componentRoot=pane.querySelector('[data-sn-component]');
+      const current=withOfflineSnNavigation(withOfflineSnLookup(withProcessCapability(withSnLiveContext(withFastlaneSnEnhancements(createSnConsoleView(snRoot,store,client),snRoot,store),snRoot,store),snRoot,store,'sn'),snRoot,store),snRoot);
+      const component=createComponentHistoryView(componentRoot,store,client);
+      const saved=createSavedSnHistoryView(pane.querySelector('[data-sn-saved]'),client,store);
+      for(const button of pane.querySelectorAll('[data-sn-mode]'))button.addEventListener('click',()=>{
+        const showComponent=button.dataset.snMode==='component';
+        snRoot.hidden=showComponent;
+        componentRoot.hidden=!showComponent;
+        for(const mode of pane.querySelectorAll('[data-sn-mode]'))mode.setAttribute('aria-pressed',String(mode===button));
+        if(showComponent)componentRoot.querySelector('[name=component_sn]').focus();
+      });
+      view={render(){current.render();component.render();saved.render();},clear(){current.clear?.();saved.clear();pane.replaceChildren();}};
+    }
     else if(id==='trace'){const base=withTraceSelectionHelper(withProcessCapability(createTraceConsoleView(pane,store,client),pane,store,'trace'),pane,store);view=withAgentRefresh(base,pane,store,client,{label:'Atualizar tela'});}
     else if(id==='reuse'){
       // The dashboard owns visible date/source/line controls, but shares the

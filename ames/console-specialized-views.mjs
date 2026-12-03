@@ -158,7 +158,27 @@ export function createSnConsoleView(root,store,client){
 }
 
 export function createTraceConsoleView(root,store,client){
-  let mounted=false,line=store.context?.()?.line_id||store.preferredLine?.()||LINE_IDS[0],evidence,captures,periodKey=null;
+  let mounted=false,line=store.context?.()?.line_id||store.preferredLine?.()||LINE_IDS[0],evidence,captures,periodKey=null,pendingCache=null,pendingRequest=0,continuationJob=null;
+  function traceSelection(form){
+    const data=new FormData(form),mode=data.get('trace_mode')||'full';
+    return {lines:[...form.querySelectorAll('[name=lines]:checked')].map(x=>x.value),performance:data.get('performance'),
+      max_failures:Number(data.get('max_failures')||0),max_pcbas:Number(data.get('max_pcbas')||0),
+      defect_codes:String(data.get('codes')||'').split(',').map(x=>x.trim()).filter(Boolean),trace_mode:mode,
+      include_3012:mode==='history_only'||(['full','reuse_only'].includes(mode)&&data.has('include_3012'))};
+  }
+  function matchesPending(pending,selection){
+    const expected=pending?.scope;
+    if(!expected||!selection.lines.length||!Object.keys(pending.pending||{}).length)return false;
+    const listKey=items=>JSON.stringify([...new Set(items||[])].sort());
+    return selection.trace_mode===(expected.trace_mode||'full')&&selection.include_3012===!!expected.include_3012&&
+      selection.max_failures===Number(expected.max_failures||0)&&selection.max_pcbas===Number(expected.max_pcbas||0)&&
+      listKey(selection.lines)===listKey(expected.lines)&&listKey(selection.defect_codes)===listKey(expected.defect_codes)&&
+      selection.lines.every(line=>{
+        const target=traceTargetForLine(store,line),prior=pending.snapshot_targets?.[line];
+        return target.available&&prior&&target.target.source_id===prior.source_id&&String(target.snapshot_id)===String(prior.snapshot_id)&&
+          ['start_at','end_at','mode'].every(key=>target.period?.[key]===prior.period?.[key]);
+      });
+  }
   function render(){
     const contextLine=store.context?.()?.line_id||store.preferredLine?.();
     if(contextLine&&LINE_IDS.includes(contextLine)&&contextLine!==line){
@@ -174,21 +194,20 @@ export function createTraceConsoleView(root,store,client){
         <p class="mes-context" data-trace-context></p>
         <div class="ames-mode-grid"><label class="ames-mode-card"><input type="radio" name="trace_mode" value="full" checked><span><b>Completo</b><small>3074 + 2114 + 3022. A 3012 histórica é independente.</small></span></label><label class="ames-mode-card"><input type="radio" name="trace_mode" value="process_only"><span><b>Processo</b><small>Somente passagens 3022</small></span></label><label class="ames-mode-card"><input type="radio" name="trace_mode" value="reuse_only"><span><b>Reuso</b><small>3074 + 2114, preservando históricos já armazenados.</small></span></label><label class="ames-mode-card"><input type="radio" name="trace_mode" value="history_only"><span><b>Horários antigos</b><small>Completa a 3012 das PCBAs atuais e anteriores já rastreadas. Não repete 3028/3074/2114/3022.</small></span></label></div>
         <label class="mes-opt-in"><input type="checkbox" name="include_3012" value="yes"> <b>Incluir também a 3012 no Completo/Reuso (avançado)</b><small>Desmarcada por padrão: a 3012 em validação não deve comprometer a coleta principal. Em Horários antigos ela é executada independentemente desta opção.</small></label>
-        <div class="mes-filters"><label>Perfil<select name="performance"><option value="fast">Rápido</option><option value="balanced" selected>Equilibrado</option><option value="safe">Seguro</option></select></label></div><p class="mes-context" data-trace-resume-policy>Ao iniciar novamente a MESMA linha, revisão, período, modo e filtros após uma interrupção, o agente retoma automaticamente somente as fontes e PCBAs sem comprovação. A 3012 reutiliza intervalos já salvos. Nenhuma leitura 3028 é apagada.</p><label class="mes-opt-in"><input type="checkbox" name="repair_partials" value="yes"> <b>Solicitar recuperação seletiva manualmente</b><small>Para recuperar lacunas existentes mesmo sem job anterior visível; exige evidência local capturada.</small></label><label class="mes-opt-in"><input type="checkbox" name="force_new_run" value="yes"> <b>Forçar nova coleta integral (avançado)</b><small>Somente se precisar reconsultar todas as fontes. Pode repetir trabalho já feito; não exclui o histórico salvo.</small></label><details data-trace-limits><summary>Limites avançados</summary><p>Sem limite por padrão. Preencha somente para limitar esta execução.</p><div class="mes-filters"><label>Ocorrências máximas / linha<input type="number" name="max_failures" min="1" placeholder="Sem limite"></label><label>PCBAs máximas / linha<input type="number" name="max_pcbas" min="1" placeholder="Sem limite"></label></div></details><details><summary>Códigos manuais (avançado)</summary><label>Códigos exatos de falha<input name="codes" placeholder="Separados por vírgula"></label></details><div class="mes-pagination"><button type="button" class="button primary" data-trace-run>Iniciar coleta</button><button type="button" class="button secondary" data-trace-cancel>Cancelar</button></div>
+        <div class="mes-filters"><label>Perfil<select name="performance"><option value="fast">Rápido</option><option value="balanced" selected>Equilibrado</option><option value="safe">Seguro</option></select></label></div><p class="mes-context" data-trace-resume-policy>Ao iniciar novamente a MESMA linha, revisão, período, modo e filtros após uma interrupção, o agente retoma automaticamente somente as fontes e PCBAs sem comprovação. A 3012 reutiliza intervalos já salvos. Nenhuma leitura 3028 é apagada.</p><details data-trace-limits><summary>Limites avançados</summary><p>Sem limite por padrão. Preencha somente para limitar esta execução.</p><div class="mes-filters"><label>Ocorrências máximas / linha<input type="number" name="max_failures" min="1" placeholder="Sem limite"></label><label>PCBAs máximas / linha<input type="number" name="max_pcbas" min="1" placeholder="Sem limite"></label></div></details><details><summary>Códigos manuais (avançado)</summary><label>Códigos exatos de falha<input name="codes" placeholder="Separados por vírgula"></label></details><div class="mes-pagination"><button type="button" class="button primary" data-trace-run>Iniciar coleta</button><button type="button" class="button secondary" data-trace-cancel>Cancelar</button></div>
       </form><aside class="mes-context-panel ames-trace-progress"><h3>Progresso da rastreabilidade</h3><div data-trace-status></div></aside></div>
       <section class="mes-context-panel ames-trace-evidence-wrap">${sectionHead('Evidência carregada','Selecione uma linha para inspecionar exatamente o que sustenta a leitura.',`<label>Visualizar linha<select data-trace-line>${lineOptions(line)}</select></label>`)}<section data-trace-evidence></section><section data-trace-capture-index></section></section>`;
       mounted=true;evidence=createAgentEvidenceView(root.querySelector('[data-trace-evidence]'),store);
       captures=createSourceCaptureHistory(root.querySelector('[data-trace-capture-index]'),client,store);
       root.querySelector('[data-trace-line]').addEventListener('change',e=>{line=e.target.value;evidence.render(line);});
       root.querySelector('[data-trace-form]').addEventListener('submit',e=>{e.preventDefault();root.querySelector('[data-trace-run]').click();});
-      root.querySelector('[data-trace-run]').addEventListener('click',async()=>{
+      async function runTrace(continuation=null){
         const button=root.querySelector('[data-trace-run]');if(button.disabled)return;
         button.disabled=true;store.updateAgent({submitting:true,error:''});render();
         try{
-          const form=root.querySelector('[data-trace-form]'),data=new FormData(form),lines=[...form.querySelectorAll('[name=lines]:checked')].map(x=>x.value);
+          const selection=traceSelection(root.querySelector('[data-trace-form]')),lines=selection.lines;
           if(!lines.length)throw Error('Selecione pelo menos uma linha.');
-          if(data.has('repair_partials')&&data.has('force_new_run'))throw Error('Escolha recuperação seletiva OU nova coleta integral.');
-          await client.collect('deep',{lines,performance:data.get('performance'),max_failures:Number(data.get('max_failures')||0),max_pcbas:Number(data.get('max_pcbas')||0),defect_codes:String(data.get('codes')||'').split(',').map(x=>x.trim()).filter(Boolean),trace_mode:data.get('trace_mode')||'full',include_3012:data.has('include_3012'),repair_partials:data.has('repair_partials'),force_new_run:data.has('force_new_run')});
+          await client.collect('deep',continuation?{...selection,continuation_job_id:continuation}:selection);
           // A single-line trace is inspected on THAT line, not the previous
           // global selection (e.g. old Line 2 after a new Line 3 collection).
           if(lines.length===1){
@@ -200,6 +219,15 @@ export function createTraceConsoleView(root,store,client){
           }
         }catch(error){store.updateAgent({error:error.message});}
         finally{store.updateAgent({submitting:false});render();}
+      }
+      root.querySelector('[data-trace-run]').addEventListener('click',()=>void runTrace());
+      const form=root.querySelector('[data-trace-form]');
+      form.addEventListener('change',render);
+      const status=root.querySelector('[data-trace-status]');
+      status.addEventListener('click',event=>{
+        if(!event.target.closest('[data-trace-continue]'))return;
+        const job=continuationJob,selection=traceSelection(form);
+        if(matchesPending(job?.result?.recovery,selection))void runTrace(job.id);
       });
       root.querySelector('[data-trace-cancel]').addEventListener('click',()=>client.cancel().catch(error=>root.querySelector('[data-trace-status]').innerHTML=`<div class="notice warn">${esc(error.message)}</div>`));
     }
@@ -224,7 +252,20 @@ export function createTraceConsoleView(root,store,client){
         'Read-only historical period · To complete 3074/2114/3022, select lines with a proven local revision. Missing lines do not block the rest.');
     const a=store.agent(),status=root.querySelector('[data-trace-status]');
     root.querySelector('[data-trace-run]').disabled=!!a.submitting;
-    status.setAttribute('aria-live','polite');status.innerHTML=collectionStatus(a);
+    status.setAttribute('aria-live','polite');
+    if(a.status==='connected'&&pendingCache===null&&typeof client.tracePending==='function'&&!a.job){
+      pendingCache=[];
+      const generation=++pendingRequest;
+      void client.tracePending().then(jobs=>{
+        if(generation===pendingRequest&&mounted){pendingCache=jobs;render();}
+      }).catch(()=>{});
+    }
+    if(a.status!=='connected'&&pendingCache!==null){pendingRequest++;pendingCache=null;}
+    const selection=traceSelection(root.querySelector('[data-trace-form]'));
+    const job=a.job||(pendingCache||[]).find(candidate=>matchesPending(candidate.result?.recovery,selection));
+    continuationJob=!a.submitting&&a.status==='connected'&&['done','error','cancelled'].includes(job?.status)&&
+      matchesPending(job?.result?.recovery,selection)?job:null;
+    status.innerHTML=collectionStatus({...a,job},{continuation:!!continuationJob});
     evidence?.render(line);
     const selected=currentPeriod,read=store.read(line),payload=read.snapshot?.canonical;
     const box=root.querySelector('[data-trace-capture-index]');
@@ -236,7 +277,7 @@ export function createTraceConsoleView(root,store,client){
         snapshot_revision:payload.snapshot_revision}:null);
     }
   }
-  return {render,clear(){captures?.clear();captures=undefined;root?.replaceChildren();mounted=false;evidence=undefined;}};
+  return {render,clear(){pendingRequest++;pendingCache=null;continuationJob=null;captures?.clear();captures=undefined;root?.replaceChildren();mounted=false;evidence=undefined;}};
 }
 
 export function filterProcessScope(allContexts=[],allEvents=[],{pcba='',defect=''}={}){
