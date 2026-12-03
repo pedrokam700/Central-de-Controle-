@@ -26,36 +26,34 @@ const historicalRelation=e=>e.current_comparison==='EXACT'?t('Mesma falha','Same
  e.current_comparison==='OTHER'?t('Outra falha','Different defect'):t('Indeterminada','Undetermined');
 export function renderReuseHistoryTimeline(input={}, {board=false,status={}}={}){
  const rows=buildReuseHistoryTimeline(input);
- const {operational,unassociated2114}=buildReuseOperationalRows(rows,{compactComponentHistory:!board});
+ const {operational,unassociated2114}=buildReuseOperationalRows(rows);
  const compact=operational.length?`<div class="table-wrap ames-component-comparison${board?' ames-board-comparison':''}"><table><thead><tr>
   <th>PCBA / ${t('Vínculo','Binding')} 3074</th><th>${t('Falha','Failure')}</th>
   <th>${t('Análise 2114','2114 analysis')}</th><th>${t('Hora da falha','Failure time')}</th>
   <th>${t('Técnico AT','Repair technician')}</th><th>${t('Hora do reparo','Repair time')}</th>
   <th>${t('Comentário AT','AT comment')}</th><th>${t('Relação com a falha atual','Relation to current failure')}</th></tr></thead>
   <tbody>${operational.map(e=>{
-   const repair=e.source_view==='3012',visit=e.source_view==='3022',supplemental=repair||visit;
-   const person=e.actors.find(a=>a.role===(visit?'process_operator':'repair_user'));
+   const repair=e.source_view==='3012';
+   const person=e.actors.find(a=>a.role==='repair_user');
    const author=e.actors.find(a=>a.role==='defect_author');
-   const relation=visit?t('Passagem observada · 3022','Observed visit · 3022'):
-    repair?(e.linked_intervention?t('Falha identificada · atendimento separado','Identified failure · separate intervention'):
+   const relation=repair?(e.linked_intervention?t('Falha identificada · atendimento separado','Identified failure · separate intervention'):
      t('Sem associação individual · 3012','No individual association · 3012')):
     e.source_view==='3028'?t('Falha atual','Current failure'):historicalRelation(e);
-   const label=visit?e.operation_name||e.process||e.station:
-    e.defect_desc||e.defect_code||(repair?t('Atendimento 3012','3012 intervention'):t('Histórico não disponível','History unavailable'));
+   const label=e.defect_desc||e.defect_code;
    const chronology=({prior_clock:t('Anterior · horário comprovado','Earlier · verified time'),
     prior_sequence:t('Anterior · sequência da mesma PCBA','Earlier · same-board sequence'),
     possible_mirror:t('Pode ser o mesmo evento','May be the same event'),
     later:t('Posterior','Later'),undetermined:t('Ordem indeterminada','Order unproven')})[e.comparison_chronology];
    return `<tr data-operational-failure-row data-operational-source="${esc(e.source_view)}"><td class="ames-component-compare-pcba">${esc(e.pcba_sn)}
     ${e.bindings.length?bindingText(e.bindings):''}${e.proven_use_index?`<small>${esc(e.proven_use_index)}${t('º uso',' · use')}</small>`:''}</td>
-    <td><strong>${esc(label||t('Passagem 3022','3022 visit'))}</strong>
+    <td><strong>${esc(label)}</strong>
     ${e.defect_code?`<small>${esc(e.defect_code)}</small>`:''}
     ${author?visiblePerson(author,e.source_view):''}
-    ${visit?`<small>3022${e.station?' · '+esc(e.station):''}${e.event_time?' · '+t('Passagem','Visit')+' '+clock(e.event_time):''}</small>`:repair?`<small>${t('Atendimento · 3012','Intervention · 3012')}</small>`:''}</td>
-    <td>${e.source_view==='2114'||e.analysis_from_2114?esc(e.defect_type||'—'):'—'}</td><td>${visit?'—':clock(e.defect_time)}</td>
-    <td>${person?visiblePerson(person,e.repair_source||e.source_view):'—'}</td><td>${visit?'—':clock(e.repair_time)}</td>
+    ${repair?`<small>${t('Atendimento · 3012','Intervention · 3012')}</small>`:''}</td>
+    <td>${e.source_view==='2114'||e.analysis_from_2114?esc(e.defect_type||'—'):'—'}</td><td>${clock(e.defect_time)}</td>
+    <td>${person?visiblePerson(person,e.repair_source||e.source_view):'—'}</td><td>${clock(e.repair_time)}</td>
     <td>${e.repair_comment?`<div class="ames-reuse-visible-comment" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(e.repair_comment)}</div>`:'—'}</td>
-    <td>${esc(relation)}${!supplemental&&chronology?`<small>${esc(chronology)} ·
+    <td>${esc(relation)}${!repair&&chronology?`<small>${esc(chronology)} ·
       ${e.mounted_at_historical_failure?t('presença comprovada','mounting verified'):t('presença não comprovada','mounting unproven')}</small>`:''}</td></tr>`;
   }).join('')}</tbody></table>${operational.length>20?`<nav data-operational-pages aria-label="${t('Páginas de falhas','Failure pages')}"><button type="button" class="button secondary" data-page-step="-1">${t('Anterior','Previous')}</button> <span aria-live="polite"></span> <button type="button" class="button secondary" data-page-step="1">${t('Próxima','Next')}</button></nav>`:''}</div>`:'';
  const coverageText={

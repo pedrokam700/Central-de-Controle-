@@ -20,14 +20,26 @@ const knownPcbaCycles=r=>index(value(r,'Usos conhecidos da PCBA','pcba_known_use
 // the current 3028 defect clock. This is a distinct physical counter.
 const knownMaterialCycles=r=>index(value(r,'Usos conhecidos material','known_use_count','total_pcba_count_known_now'));
 
-// These translations are also used by the 2114 factory report. Accept exact
-// labels here: a different part type may contain the same Chinese characters.
-const materialTypeAliases=new Map([
- ['U板','UBoard'],['U板UBoard','UBoard'],
- ['A板','ABoard'],['A板ABoard','ABoard'],
- ['上盖','TopCover'],['上盖TopCover','TopCover']
-]);
-const canonicalMaterialType=type=>materialTypeAliases.get(String(type??'').trim())??type;
+// The identity catalog mirrors _material_name in the engine's 2114 report.
+// A parity test reads the engine catalog. Match whole labels here because
+// the report's substring matching is too broad for a physical identity.
+const materialCatalog=[
+ ['后置副摄像头','Rear secondary camera'],['后置摄像头2','Rear camera 2'],
+ ['前置摄像头','Front camera'],['显示屏','Screen'],['指纹模组','Fingerprint'],
+ ['上盖','TopCover'],['U板','UBoard'],['A板','ABoard'],['C板','CBoard'],
+ ['电池盖','BatteryCover'],['电池','Battery']
+];
+const materialTypeKey=type=>String(type??'').normalize('NFKC').toLowerCase().replace(/[\s_-]+/g,'');
+const materialTypeAliases=new Map(materialCatalog.flatMap(([mes,type])=>{
+ const labels=[type,type.replace(/\bcamera\b/g,'Cam')];
+ // Some bilingual camera labels use only the position as their Chinese
+ // prefix. The complete English model still has to match a known type.
+ const position=mes.match(/^(?:前置|后置)/)?.[0];
+ const aliases=[mes,...labels,...labels.map(label=>mes+label)];
+ if(position)aliases.push(...labels.map(label=>position+label));
+ return aliases.map(alias=>[materialTypeKey(alias),type]);
+}));
+const canonicalMaterialType=type=>materialTypeAliases.get(materialTypeKey(type))??type;
 
 const eventKey=r=>JSON.stringify([r.source_id,r.line_id||r.line,r.snapshot_id,r.snapshot_revision??r.revision,
  sn(r),code(r),time(r),r.occurrence_id||r.record_id||r.defect_key||null]);

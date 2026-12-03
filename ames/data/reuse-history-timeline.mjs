@@ -254,68 +254,22 @@ function complement(source,extra){
   repair_source:(original?.name||!witness?source.repair_source||source.source_view:extra.source_view),
   actors:[...source.actors.filter(person=>person.role!=='repair_user'),...(actor?[actor]:[])]};
 }
-function relevantProcess(row){
- const terminal=text(row.station).toUpperCase();
- return /^A69\d{2}$/.test(terminal)||/^TAN\d+A69\d{2}\d*$/.test(terminal)||
-    /^REPAIR END$/i.test(text(row.event_group||row.provenance?.adapter?.event_group))||Boolean(row.repair_comment);
+// The row represents a mode on a board. These preferences only choose which
+// individual observation is shown; they do not associate its source records.
+function preferOperational(candidate,existing){
+ if(!existing)return true;
+ const rank=row=>[Number(row.source_view==='3028'),
+  [row.defect_time,repairing(row),row.repair_time,row.repair_comment].filter(Boolean).length,
+  Number(Boolean(row.defect_type&&(row.source_view==='2114'||row.analysis_from_2114))),
+  parseFailureInstant(row.defect_time)??row.sort_at??-Infinity,parseFailureInstant(row.repair_time)??-Infinity];
+ const left=rank(candidate),right=rank(existing);
+ const decision=left.findIndex((value,index)=>value!==right[index]);
+ return decision>=0&&left[decision]>right[decision];
 }
 
-function visitInstant(row){
- const stamp=text(row.event_time);
- // The MES 3022 grid and the old process_events clock use naive UTC.
- return exactClock(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp)?stamp:stamp.replace(' ','T')+'Z');
-}
-function visitStation(row){
- const station=text(row.station).toUpperCase(),line=text(row.line_id).toUpperCase();
- const qualified=/^(TAN\d{5})(A\d{4})\d+$/.exec(station);
- return qualified&&(!line||qualified[1]===line)?qualified[2]:station;
-}
-function collapseOperationalVisits(rows){
- const all=[],copies=new Map();
- for(const row of rows){
-  if(row.source_view!=='3022'){all.push(row);continue;}
-  const instant=visitInstant(row),operator=row.actors.find(a=>a.role==='process_operator');
-  const nativeKey=instant!==null&&text(row.hist_seq)&&operator?.id&&row.source_id&&visitStation(row)
-   ?JSON.stringify(['native',row.source_id,row.pcba_sn,text(row.hist_seq),instant,visitStation(row),nameKey(operator.id)]):null;
-  const eventKey=row.event_id?JSON.stringify(['event',row.pcba_sn,row.event_id]):null;
-  const keys=[eventKey,nativeKey].filter(Boolean);
-  const previous=[...new Set(keys.flatMap(key=>copies.get(key)||[]))].filter(index=>{
-   const candidate=all[index],person=candidate.actors.find(a=>a.role==='process_operator');
-   const operation=r=>{const label=nameKey(r.operation_name||r.process);return label===visitStation(r)?'':label;};
-   const sameEvent=candidate.event_id&&candidate.event_id===row.event_id;
-   const sameNative=nativeKey&&text(candidate.hist_seq)&&text(candidate.hist_seq)===text(row.hist_seq)&&
-    candidate.source_id===row.source_id&&operation(candidate)&&operation(candidate)===operation(row);
-   const compatible=sameEvent?compatibleExplicitLineage(candidate,row):
-    !conflict(candidate.source_id,row.source_id)&&!conflict(candidate.line_id,row.line_id);
-   if(!compatible||conflict(product(candidate),product(row))||
-      conflict(visitStation(candidate),visitStation(row))||conflict(candidate.hist_seq,row.hist_seq)||
-      conflict(nameKey(person?.id),nameKey(operator?.id))||conflict(nameKey(person?.name),nameKey(operator?.name))||
-      conflict(operation(candidate),operation(row))||conflict(candidate.repair_comment,row.repair_comment)||
-      !((instant!==null&&visitInstant(candidate)===instant)||
-        (candidate.event_id===row.event_id&&text(candidate.event_time)===text(row.event_time))))return false;
-   return Boolean(sameEvent||sameNative);
-  });
-  let index=all.length;
-  if(previous.length===1){
-   [index]=previous;
-   const candidate=all[index];
-   const known=candidate.actors.find(a=>a.role==='process_operator');
-   all[index]={...candidate,actors:operator&&(!known||!known.name&&operator.name)
-    ?[{...operator,id:operator.id||known?.id}]:candidate.actors,
-    operation_name:candidate.operation_name||row.operation_name,
-    repair_comment:candidate.repair_comment||row.repair_comment};
-  }else all.push(row);
-  for(const key of keys){
-   if(!copies.has(key))copies.set(key,[]);
-   if(!copies.get(key).includes(index))copies.get(key).push(index);
-  }
- }
- return all;
-}
-
-// A compact display joins corroborating observations without rewriting the
-// evidence or the reuse model. Other interventions retain their own row.
-export function buildReuseOperationalRows(rows,{compactComponentHistory=false}={}){
+// First join only corroborated observations. Then choose one representative
+// per exact PCBA and code; technical evidence always uses the original rows.
+export function buildReuseOperationalRows(rows){
  const current=rows.filter(e=>e.source_view==='3028'&&primaryFault(e));
  const history=rows.filter(e=>e.source_view==='2114'&&primaryFault(e));
  const historyIndex=byIdentity(history),currentIndex=byIdentity(current);
@@ -331,16 +285,11 @@ export function buildReuseOperationalRows(rows,{compactComponentHistory=false}={
  }
  const faults=rows.filter(e=>primaryFault(e)&&!folded.has(e));
  const index=byIdentity(faults.map(e=>details.get(e)||e));
- const linked=new Map(),repairTargets=new Map(),timedRepairs=new Map();
+ const linked=new Map(),repairTargets=new Map(),modesWithRepairs=new Set();
  const boardCode=row=>JSON.stringify([row.pcba_sn,defectCode(row)]);
  for(const repair of rows.filter(e=>e.source_view==='3012')){
+  modesWithRepairs.add(boardCode(repair));
   const performed=parseFailureInstant(repair.repair_time);
-  const entered=exactClock(repair.defect_time),repaired=exactClock(repair.repair_time);
-  if(compactComponentHistory&&defectCode(repair)&&entered!==null&&repaired!==null&&repaired>=entered){
-   const key=boardCode(repair);
-   if(!timedRepairs.has(key))timedRepairs.set(key,[]);
-   timedRepairs.get(key).push(repair);
-  }
   const candidates=matching(repair,index).filter(failure=>{
    const defect=parseFailureInstant(failure.defect_time||repair.defect_time);
    return performed===null||defect===null||performed>=defect;
@@ -357,31 +306,23 @@ export function buildReuseOperationalRows(rows,{compactComponentHistory=false}={
   if(copies.length===1)consolidated.set(failure,copies[0]);
   else if(repairs.length===1&&!conflict(failure.repair_code,repairs[0].repair_code)&&sameRepairFacts(failure,repairs[0]))consolidated.set(failure,repairs[0]);
  }
- const result=[],unassociated2114=new Set();
+ const representatives=new Map();
  for(const source of rows){
-  if(folded.has(source))continue;
-  const e=details.get(source)||source;
-  if(primaryFault(e)){
-   const repair=consolidated.get(e);
-   if(repair){
-    result.push({...complement(e,repair),defect_time:e.defect_time||repair.defect_time});
-   }else if(e.source_view==='2114'&&!linked.has(e)&&!e.defect_time&&!durableId(e)&&!e.defect_key&&
-      !e.repair_time&&!repairing(e)&&!e.repair_comment&&
-      (timedRepairs.get(boardCode(e))||[]).some(candidate=>compatibleOccurrenceFacts(e,candidate))){
-    // Hist Seq orders 2114 only. An undated analysis with plausible
-    // counterparts stays in technical evidence, without joining any repair.
-    unassociated2114.add(e);
-   }else{
-    result.push(e);
-   }
-  }else if(e.source_view==='3012'){
+  if(folded.has(source)||!defectCode(source)||!(primaryFault(source)||source.source_view==='3012'))continue;
+  let e=details.get(source)||source;
+  if(e.source_view==='3012'){
    const target=repairTargets.get(e);
-   if(!target||consolidated.get(target)!==e){
-    result.push({...e,linked_intervention:Boolean(target)});
-   }
-  }else if(e.source_view==='3074'||e.source_view==='3022'&&relevantProcess(e)){
-   result.push(e);
+   if(target&&consolidated.get(target)===e)continue;
+   if(target)e={...e,linked_intervention:true};
+  }else{
+   const repair=consolidated.get(e);
+   if(repair)e={...complement(e,repair),defect_time:e.defect_time||repair.defect_time};
   }
+  const key=boardCode(e),old=representatives.get(key);
+  if(preferOperational(e,old?.row))representatives.set(key,{row:e,source});
  }
- return {operational:collapseOperationalVisits(result),unassociated2114};
+ const selected=new Map([...representatives.values()].map(({source,row})=>[source,row]));
+ const unassociated2114=new Set(history.filter(row=>!folded.has(row)&&!linked.has(row)&&!selected.has(row)&&
+  modesWithRepairs.has(boardCode(row))));
+ return {operational:rows.flatMap(row=>selected.has(row)?[selected.get(row)]:[]),unassociated2114};
 }
